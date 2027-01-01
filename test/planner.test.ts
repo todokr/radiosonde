@@ -123,6 +123,25 @@ export async function flags() { const rows = await listFlags(); return rows.map(
     expect(plan.excluded.map((s) => s.reason)).toEqual(["Only delegates to listFlags", "Utility function", "Only delegates to place", "Only delegates to cached"]);
     expect(analysis.functions.filter((f) => f.returnsEarly).map((f) => f.name)).toEqual(["refresh"]);
   });
+  it("knows recursive functions and functions that run once per item", async () => {
+    const root = project({
+      "tsconfig.json": TSCONFIG,
+      "radiosonde.config.json": '{"llm":{"provider":"static"}}',
+      "src/job.service.ts": `export async function visit(n: number): Promise<void> { await save(n); await log(n); if (n) await next(n); }
+async function next(n: number): Promise<void> { await save(n); await log(n); await visit(n - 1); }
+export async function start(ids: number[]) { await Promise.all(ids.map(save)); await visit(3); }
+async function save(n: number) { await fetch("/" + n); }
+async function log(n: number) { await fetch("/log" + n); }
+`,
+    });
+    const config = loadConfig(root);
+    const analysis = analysisOf(root);
+    const plan = await createPlan(analysis, config, preparePlan(analysis, config));
+    expect(plan.spans.map((s) => s.function)).toEqual(["log", "save", "start"]);
+    expect(analysis.functions.find((f) => f.name === "save")!.calledBy).toContainEqual({ from: "src/job.service.ts#start", confidence: "callback", inLoop: true });
+    config.llm.provider = "anthropic";
+    expect(preparePlan(analysis, config).batches[0]!.message.match(/"recursive":true/g)).toHaveLength(2);
+  });
   it("keeps the names an earlier plan gave out", async () => {
     const { config, analysis } = setup();
     const previous = { version: 1, generator: { provider: "x", input: "", output: "" }, spans: [{ function: "charge", file: "src/a.ts", name: "pay", category: "utility", reason: "" }], excluded: [] } as Plan;

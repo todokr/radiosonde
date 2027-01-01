@@ -21,6 +21,8 @@ export interface PlannerFunction {
   /** Calls static analysis could not resolve. */
   unresolvedCalls?: string[];
   calledInLoop?: true;
+  /** Calls itself, directly or through others. */
+  recursive?: true;
   source?: string;
 }
 
@@ -47,6 +49,23 @@ export const isCandidate = (f: FunctionInfo): boolean => !f.unsupported && f.ins
 /** Too small to judge by its body: a few lines, no branches, no calls. Its signature is enough. */
 const isTrivial = (f: FunctionInfo): boolean => f.lines <= 5 && f.complexity === 1 && !f.calls.length && !f.externals.length && !f.unresolvedCalls.length && !f.routes.length;
 
+/** Functions that can reach themselves. Callbacks do not count: whether they run is a guess. */
+export function recursiveFunctions(analysis: Analysis): Set<string> {
+  const calls = new Map(analysis.functions.map((f) => [f.id, f.calls.filter((c) => c.confidence !== "callback").map((c) => c.to)]));
+  const reaches = (id: string): boolean => {
+    const seen = new Set<string>();
+    const queue = [...(calls.get(id) ?? [])];
+    for (let n = queue.pop(); n !== undefined; n = queue.pop()) {
+      if (n === id) return true;
+      if (seen.has(n)) continue;
+      seen.add(n);
+      queue.push(...(calls.get(n) ?? []));
+    }
+    return false;
+  };
+  return new Set([...calls.keys()].filter(reaches));
+}
+
 export function plannerInput(analysis: Analysis, functions: FunctionInfo[]): PlannerFunction[] {
   // Sources are read without Radiosonde's own wrappers, so planning again after `apply` sees the same input.
   const sources = new Map<string, Map<number, string>>();
@@ -65,6 +84,7 @@ export function plannerInput(analysis: Analysis, functions: FunctionInfo[]): Pla
   };
   const list = <T>(key: string, items: T[]): object => (items.length ? { [key]: items } : {});
   const edge = (id: string, confidence: string): string => (confidence === "resolved" ? id : `${id} (${confidence})`);
+  const recursive = recursiveFunctions(analysis);
   return functions.map((f) => ({
     id: f.id,
     signature: `${f.async ? "async " : ""}${f.name}(${f.params.map((p) => (p.type ? `${p.name}: ${p.type}` : p.name)).join(", ")})`.replace(/\s+/g, " ").slice(0, 400),
@@ -79,6 +99,7 @@ export function plannerInput(analysis: Analysis, functions: FunctionInfo[]): Pla
     ...list("calledBy", f.calledBy.map((c) => edge(c.from, c.confidence))),
     ...list("unresolvedCalls", f.unresolvedCalls.slice(0, 10)),
     ...(f.calledBy.some((c) => c.inLoop) && { calledInLoop: true as const }),
+    ...(recursive.has(f.id) && { recursive: true as const }),
     ...(!isTrivial(f) && { source: source(f) }),
   }));
 }

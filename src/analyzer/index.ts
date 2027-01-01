@@ -10,7 +10,7 @@ import { isEsmFile, loadProject, RUNTIME_BASENAME, type ProjectFiles } from "./p
 import { findWrapper, functionNodes, helperCalled, isFunctionNode, originalBody, originalTokens, parse, type FunctionNode } from "./wrapper.js";
 
 /** Bump when the analysis output changes, to invalidate cached results. */
-const ANALYZER_VERSION = "4";
+const ANALYZER_VERSION = "5";
 
 const HTTP_VERBS = new Set(["get", "post", "put", "patch", "delete", "options", "head", "all"]);
 const FRAMEWORKS = ["express", "fastify", "koa", "hono", "@nestjs/core", "next", "react-router", "@remix-run/node", "graphql", "pg", "mysql2", "@prisma/client", "drizzle-orm", "knex", "typeorm", "mongoose", "redis", "ioredis"];
@@ -498,6 +498,10 @@ function complexity(body: ts.Node): number {
 // Call graph
 // ---------------------------------------------------------------------------
 
+/** `items.map(...)` calls its argument once per item. */
+const iterates = (node: ts.Node): boolean =>
+  ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && /^(map|forEach|flatMap|filter|reduce|some|every|find)$/.test(node.expression.name.text);
+
 class CallGraph {
   /** Interface or base class symbol -> classes and object literals that implement it. */
   private readonly implementers = new Map<ts.Symbol, Set<ts.Node>>();
@@ -538,7 +542,7 @@ class CallGraph {
     if (ts.isCallExpression(node)) this.callbacks(node, owner?.info);
     const loops =
       ts.isForStatement(node) || ts.isForOfStatement(node) || ts.isForInStatement(node) || ts.isWhileStatement(node) || ts.isDoStatement(node) ||
-      (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && /^(map|forEach|flatMap|filter|reduce|some|every|find)$/.test(node.expression.name.text));
+      iterates(node);
     ts.forEachChild(node, (c) => this.visit(c, owner, inLoop || loops));
   }
 
@@ -577,7 +581,7 @@ class CallGraph {
       for (const [c] of this.functionsOf(symbol)) {
         if (route && last) {
           if (!c.info.routes.includes(route)) c.info.routes.push(route);
-        } else if (from && from !== c.info) this.edge(from, c.info, "callback", false);
+        } else if (from && from !== c.info) this.edge(from, c.info, "callback", iterates(node));
       }
     };
     node.arguments.forEach((a, i) => visitArg(a, i === node.arguments.length - 1));

@@ -56,6 +56,45 @@ describe("command line", () => {
     expect(radiosonde(root, "verify", "--no-run").status).toBe(1);
   });
 
+  it("nests spans right for recursion, parallel and nested async calls, and several callers", () => {
+    const names = ["down", "fail", "one", "all", "outer", "outer.inner", "a", "b", "Svc.run"];
+    const files = {
+      "tsconfig.json": TSCONFIG,
+      "src/work.ts": `const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+export async function down(n: number): Promise<number> { await sleep(1); return n === 0 ? 0 : 1 + (await down(n - 1)); }
+export async function fail(n: number): Promise<number> { if (n === 0) throw new RangeError("deep"); return fail(n - 1); }
+export async function one(ms: number): Promise<number> { await sleep(ms); return ms; }
+export async function all(): Promise<number[]> { return Promise.all([fail(0), one(40)]); }
+export async function outer(): Promise<number> {
+  const inner = async (ms: number): Promise<number> => { await sleep(1); return one(ms); };
+  return (await inner(2)) + (await one(1));
+}
+export async function a(): Promise<number> { return one(5); }
+export async function b(): Promise<number> { return one(3); }
+export class Svc { async run(n: number): Promise<number> { await sleep(1); return n === 0 ? 0 : this.run(n - 1); } }
+`,
+      "src/main.ts": `import { a, all, b, down, fail, outer, Svc } from "./work.js";
+if ((await down(2)) !== 2) throw new Error("down");
+await fail(1).then(() => process.exit(1), () => {});
+await all().then(() => process.exit(1), () => {});
+if ((await outer()) !== 3) throw new Error("outer");
+await Promise.all([a(), b()]);
+await new Svc().run(1);
+`,
+      "radiosonde.plan.yaml": `version: 1\nspans:\n${names.map((n) => `  - function: ${n}\n`).join("")}`,
+    };
+    type Tree = { name: string; error?: boolean; count: number; children: Tree[] };
+    const text = (t: Tree): string => `${t.name}${t.error ? "!" : ""}${t.count > 1 ? `x${t.count}` : ""}${t.children.length ? `(${t.children.map(text).join(" ")})` : ""}`;
+    for (const wrap of ["auto", "body"]) {
+      const root = project({ ...files, "radiosonde.config.json": JSON.stringify({ apply: { wrap } }) });
+      expect(radiosonde(root, "apply", "--yes").stderr).toBe("");
+      const { run } = JSON.parse(radiosonde(root, "verify", "--command", RUN, "--json").stdout);
+      expect([run.failures, run.warnings, run.notObserved]).toEqual([[], [], []]);
+      // In `all`, the parent fails at once and the slower sibling still ends by itself.
+      expect(run.examples.map(text).sort()).toEqual(["Svc.run(Svc.run)", "a(one)", "all!(fail! one)", "b(one)", "down(down(down))", "fail!(fail!)", "outer(outer.inner(one) one)"]);
+    }
+  });
+
   it("fails verification when the command fails or reaches nothing", () => {
     const root = project(APP);
     write(root, "radiosonde.plan.yaml", "version: 1\nspans:\n  - function: checkout\n");
