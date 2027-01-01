@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { threadId } from "node:worker_threads";
+import { SpanKind } from "@opentelemetry/api";
 import type { ReadableSpan, Span, SpanProcessor } from "@opentelemetry/sdk-trace";
 import type { SpanRecord } from "./records.js";
 
@@ -18,6 +19,7 @@ if (out && root) {
     ...(s.parentSpanContext && { parent: s.parentSpanContext.spanId }),
     name: s.name,
     scope: s.instrumentationScope.name,
+    ...((s.kind === SpanKind.CLIENT || "db.system" in s.attributes || "db.system.name" in s.attributes) && { client: true as const }),
   });
   const processor: SpanProcessor = {
     onStart: (s: Span) => write({ event: "start", ...common(s as unknown as ReadableSpan) }),

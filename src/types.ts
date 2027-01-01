@@ -45,6 +45,8 @@ export interface FunctionInfo {
   lines: number;
   /** Cyclomatic complexity. */
   complexity: number;
+  /** A condition near the top returns before any work is awaited, so many calls may do nothing. */
+  returnsEarly: boolean;
   decorators: string[];
   /** Routes the function is registered for, e.g. `POST /orders`. */
   routes: string[];

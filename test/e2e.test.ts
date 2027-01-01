@@ -35,7 +35,7 @@ describe("command line", () => {
 
     write(root, "spanwise.plan.yaml", "version: 1\nspans:\n  - function: checkout\n  - function: charge\n");
     expect(JSON.parse(spanwise(root, "apply", "--yes", "--json").stdout)).toMatchObject({ applied: true, files: ["src/service.ts", "src/spanwise-runtime.ts"] });
-    expect(spanwise(root, "diff").stdout).toContain('return withSpan("checkout", async () => {');
+    expect(spanwise(root, "diff").stdout).toContain('export const checkout = traced("checkout", async function checkout(');
 
     const v = spanwise(root, "verify", "--command", RUN, "--json");
     const report = JSON.parse(v.stdout);
@@ -73,6 +73,28 @@ describe("command line", () => {
     expect([r.status, r.stderr]).toEqual([1, expect.stringContaining("undone")]);
     expect(read(root, "src/service.ts")).toBe(APP["src/service.ts"]);
     expect(fs.existsSync(path.join(root, "src/spanwise-runtime.ts"))).toBe(false);
+  });
+
+  it("tries the other form of the wrapper when the project's check rejects the first", () => {
+    const root = project(APP);
+    write(root, "check.cjs", "process.exit(/const checkout = traced/.test(require('fs').readFileSync('src/service.ts', 'utf8')) ? 1 : 0)");
+    write(root, "spanwise.config.json", JSON.stringify({ apply: { checkCommand: `${process.execPath} check.cjs` } }));
+    write(root, "spanwise.plan.yaml", "version: 1\nspans:\n  - function: checkout\n");
+    const r = spanwise(root, "apply", "--yes");
+    expect([r.status, r.stderr]).toEqual([0, ""]);
+    expect(read(root, "src/service.ts")).toContain('return withSpan("checkout"');
+  });
+
+  it("formats only the files it changed, and undoes everything when the formatter fails", () => {
+    const root = project({ ...APP, "src/it's.ts": "export const quoted = () => 1;\n" });
+    const config = (code: string) => write(root, "spanwise.config.json", JSON.stringify({ apply: { formatCommand: `${process.execPath} fmt.cjs`, checkCommand: "true" } })) ?? write(root, "fmt.cjs", code);
+    write(root, "spanwise.plan.yaml", "version: 1\nspans:\n  - function: checkout\n  - function: quoted\n");
+    config("process.exit(1)");
+    expect(spanwise(root, "apply", "--yes").stderr).toContain("undone");
+    expect(read(root, "src/service.ts")).toBe(APP["src/service.ts"]);
+    config("const fs = require('fs'); for (const f of process.argv.slice(2)) fs.appendFileSync(f, '// formatted\\n');");
+    expect(spanwise(root, "apply", "--yes").status).toBe(0);
+    expect(["src/service.ts", "src/it's.ts", "src/spanwise-runtime.ts", "src/main.ts"].map((f) => read(root, f).endsWith("// formatted\n"))).toEqual([true, true, true, false]);
   });
 
   it("instruments plain JavaScript, CommonJS and ESM", () => {
@@ -138,10 +160,11 @@ describe("evaluation of recorded spans", () => {
   it("flags spans that never end, unknown names, surprising parents and noise", () => {
     const r = evaluate(
       "x",
-      [span("1", "a"), span("lib", "pg.query", "1", { scope: "pg" }), span("2", "b", "lib"), span("3", "c", "1", { ended: false }), span("4", "zzz"), ...Array.from({ length: 21 }, (_, i) => span(`n${i}`, "b", "1"))],
+      [span("1", "a"), span("lib", "pg.query", "1", { scope: "pg", client: true }), span("out", "GET", undefined, { scope: "http", client: true }), span("2", "b", "lib"), span("3", "c", "1", { ended: false }), span("4", "zzz"), ...Array.from({ length: 21 }, (_, i) => span(`n${i}`, "b", "1"))],
       live,
       analysis,
     );
+    expect(r.clientSpans).toEqual({ total: 2, outside: 1, top: [{ name: "GET", count: 1 }] });
     expect(r.failures).toEqual(['unexpected span name "zzz"', '"c" never ended (1×)']);
     expect(r.warnings).toEqual(['"c" ran under "a", which static analysis did not predict (1×)', '"b" appears up to 22× in one trace; consider excluding it']);
   });

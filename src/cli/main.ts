@@ -126,27 +126,51 @@ const runCheck = (root: string, command: string): string | undefined => {
   }
 };
 
-async function carryOut(o: Common & { yes?: boolean; dryRun?: boolean; whitespace?: boolean }, set: ChangeSet, config: Config, verb: string): Promise<void> {
-  const summary = { added: set.added, removed: set.removed, renamed: set.renamed, unchanged: set.unchanged.length, skipped: set.skipped, warnings: set.warnings, files: set.changes.map((c) => c.file) };
-  if (!set.changes.length) return out(o, { ...summary, applied: false }, () => print.changes(set, "Nothing to change."));
+/** Runs the formatter on the files that exist after the change. Returns its output when it fails. */
+function runFormat(set: ChangeSet, command: string): string | undefined {
+  const quote = (f: string): string => (process.platform === "win32" ? `"${f}"` : `'${f.replace(/'/g, "'\\''")}'`);
+  const files = set.changes.filter((c) => c.after !== undefined).map((c) => quote(c.file));
+  // In parts, because a command line has a maximum length.
+  for (let i = 0; i < files.length; i += 200) {
+    const failure = runCheck(set.root, `${command} ${files.slice(i, i + 200).join(" ")}`);
+    if (failure) return failure;
+  }
+  return undefined;
+}
+
+async function carryOut(o: Common & { yes?: boolean; dryRun?: boolean; whitespace?: boolean }, set: ChangeSet, config: Config, verb: string, alternatives: (() => ChangeSet)[] = []): Promise<void> {
+  const summarize = () => ({ added: set.added, removed: set.removed, renamed: set.renamed, unchanged: set.unchanged.length, skipped: set.skipped, warnings: set.warnings, files: set.changes.map((c) => c.file) });
+  if (!set.changes.length) return out(o, { ...summarize(), applied: false }, () => print.changes(set, "Nothing to change."));
   if (!o.json) console.log(`${formatDiff(set.changes, { whitespace: !!o.whitespace })}\n${print.changes(set)}`);
-  if (o.dryRun) return o.json ? console.log(JSON.stringify({ ...summary, applied: false, diff: formatDiff(set.changes, { whitespace: true }) }, null, 2)) : undefined;
+  if (o.dryRun) return o.json ? console.log(JSON.stringify({ ...summarize(), applied: false, diff: formatDiff(set.changes, { whitespace: true }) }, null, 2)) : undefined;
   if (!o.yes && !(await confirm(`${verb} ${set.changes.length} file${set.changes.length > 1 ? "s" : ""}?`, "--yes"))) return;
 
-  const check = config.apply.checkCommand;
-  if (check) {
+  const { checkCommand: check, formatCommand: format } = config.apply;
+  const attempt = (changes: ChangeSet): { command: string; output: string } | undefined => {
+    writeChanges(changes);
+    for (const [command, run] of [[format, (c: string) => runFormat(changes, c)], [check, (c: string) => runCheck(set.root, c)]] as const) {
+      const output = command && run(command);
+      if (!output) continue;
+      revertChanges(changes);
+      return { command, output };
+    }
+    return undefined;
+  };
+  let failure = attempt(set);
+  if (failure && failure.command === check) {
     const before = runCheck(set.root, check);
-    if (before) throw new SpanwiseError(`\`${check}\` already fails, so Spanwise could not tell whether its changes are safe. Nothing was written.\n${before}`);
-  }
-  writeChanges(set);
-  if (check) {
-    const after = runCheck(set.root, check);
-    if (after) {
-      revertChanges(set);
-      throw new SpanwiseError(`\`${check}\` fails with the changes, so they were undone.\n${after}`);
+    if (before) throw new SpanwiseError(`\`${check}\` also fails without the changes, so Spanwise could not tell whether they are safe. They were undone.\n${before}`);
+    const tried = new Set([JSON.stringify(set.changes)]);
+    for (const next of alternatives) {
+      const other = next();
+      if (tried.size === tried.add(JSON.stringify(other.changes)).size) continue;
+      failure = attempt(other);
+      set = other;
+      if (!failure) break;
     }
   }
-  if (o.json) console.log(JSON.stringify({ ...summary, applied: true }, null, 2));
+  if (failure) throw new SpanwiseError(`\`${failure.command}\` fails with the changes, so they were undone.\n${failure.output}`);
+  if (o.json) console.log(JSON.stringify({ ...summarize(), applied: true }, null, 2));
   else console.log(`Done. ${set.changes.length} file${set.changes.length > 1 ? "s" : ""} changed.`);
 }
 
@@ -157,7 +181,14 @@ command("apply", "make the source match the plan")
   .option("--whitespace", "show lines that only change indentation")
   .action(async (o: Common & { yes?: boolean; dryRun?: boolean; whitespace?: boolean }) => {
     const { root, config, planFile } = context(o);
-    await carryOut(o, planChanges(root, config, needPlan(planFile)), config, "Change");
+    const plan = needPlan(planFile);
+    // A project with its own check is compiled once by that command instead of twice.
+    const compile = !config.apply.checkCommand;
+    await carryOut(o, planChanges(root, config, plan, { compile }), config, "Change", [
+      // Spanwise's own, slower type check finds the functions that need the other form of the wrapper.
+      () => planChanges(root, config, plan),
+      () => planChanges(root, config, plan, { bodyOnly: true }),
+    ]);
   });
 
 command("diff", "show what Spanwise added to the source")
@@ -180,7 +211,7 @@ command("rollback", "remove Spanwise's spans from the source")
   .option("--whitespace", "show lines that only change indentation")
   .action(async (functions: string[], o: Common & { yes?: boolean; dryRun?: boolean; whitespace?: boolean }) => {
     const { root, config } = context(o);
-    await carryOut(o, rollbackChanges(root, config, functions.length ? functions : undefined), { ...config, apply: {} }, "Restore");
+    await carryOut(o, rollbackChanges(root, config, functions.length ? functions : undefined), { ...config, apply: { ...config.apply, checkCommand: undefined } }, "Restore");
     if (functions.length && !o.json) note("The plan still lists these functions. Move them to `excluded`, or the next `spanwise apply` adds them again.");
   });
 

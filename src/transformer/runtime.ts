@@ -21,6 +21,7 @@ export function runtimeSource(format: RuntimeFormat, opts: { recordExceptionDeta
   span.addEvent("exception", { "exception.type": type });
   span.setStatus({ code: SpanStatusCode.ERROR });`;
   return `// ${RUNTIME_MARKER}. \`spanwise apply\` overwrites this file and \`spanwise rollback\` removes it.
+/* eslint-disable */
 ${imports}
 
 const tracer = trace.getTracer("spanwise");
@@ -73,5 +74,18 @@ ${doc("    /** @type {T} */\n")}    let result${t(": T")};
     )${format === "ts" ? " as T" : ")"};
   });
 }
-${format === "cjs" ? "\nmodule.exports = { withSpan };\n" : ""}`;
+
+/**
+ * Returns \`fn\` with every call in a span. The type, \`this\`, name and arity stay the same.
+${doc(" * @template {(...args: any[]) => any} F\n * @param {string} name\n * @param {F} fn\n * @returns {F}\n")} */
+${format === "cjs" ? "" : "export "}function traced${t("<F extends (...args: never[]) => unknown>")}(name${t(": string")}, fn${t(": F")})${t(": F")} {
+${doc("  /** @this {any} @param {any[]} args */\n")}  const wrapper = function (${t("this: unknown, ")}...args${t(": never[]")}) {
+    return withSpan(name, () => fn.apply(this, args));
+  };
+  // Express tells error handlers from other middleware by their number of parameters.
+  Object.defineProperty(wrapper, "length", { value: fn.length, configurable: true });
+  Object.defineProperty(wrapper, "name", { value: fn.name || name, configurable: true });
+  return ${format === "ts" ? "wrapper as unknown as F" : "/** @type {any} */ (wrapper)"};
+}
+${format === "cjs" ? "\nmodule.exports = { traced, withSpan };\n" : ""}`;
 }

@@ -24,6 +24,8 @@ export interface VerifyReport {
     observed: { function: string; spanName: string; count: number; errors: number; medianMs: number; maxPerTrace: number }[];
     notObserved: string[];
     traces: number;
+    /** Database and API calls recorded by other instrumentation, and those with no Spanwise span above them. */
+    clientSpans: { total: number; outside: number; top: { name: string; count: number }[] };
     spansPerTrace: { median: number; max: number };
     /** One example per distinct trace shape. */
     examples: TraceNode[];
@@ -109,11 +111,15 @@ export function evaluate(command: string, spans: RecordedSpan[], live: ReturnTyp
   for (const [name, n] of tally(ours.filter((s) => !s.ended).map((s) => s.name))) failures.push(`"${name}" never ended (${n}×)`);
 
   // Parent check: the nearest Spanwise ancestor must be able to reach the function in the call graph.
+  const ancestor = (s: RecordedSpan): RecordedSpan | undefined => {
+    let p = s.parent && byId.get(key(s, s.parent));
+    while (p && p.scope !== "spanwise") p = p.parent && byId.get(key(p, p.parent));
+    return p || undefined;
+  };
   const reach = reachability(analysis);
   const odd: string[] = [];
   for (const s of ours) {
-    let p = s.parent && byId.get(key(s, s.parent));
-    while (p && p.scope !== "spanwise") p = p.parent && byId.get(key(p, p.parent));
+    const p = ancestor(s);
     if (!p) continue;
     const to = planned.get(s.name) ?? [];
     const from = planned.get(p.name) ?? [];
@@ -141,6 +147,10 @@ export function evaluate(command: string, spans: RecordedSpan[], live: ReturnTyp
     .filter((o) => o.count);
   for (const o of observed) if (o.maxPerTrace > NOISE_PER_TRACE) warnings.push(`"${o.spanName}" appears up to ${o.maxPerTrace}× in one trace; consider excluding it`);
 
+  const clients = spans.filter((s) => s.client && s.scope !== "spanwise");
+  const outside = clients.filter((s) => !ancestor(s));
+  const top = [...tally(outside.map((s) => s.name))].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([name, count]) => ({ name, count }));
+
   const seen = new Set(observed.map((o) => o.function));
   return {
     command,
@@ -149,6 +159,7 @@ export function evaluate(command: string, spans: RecordedSpan[], live: ReturnTyp
     observed,
     notObserved: live.filter((l) => !seen.has(l.fn.id)).map((l) => l.fn.id),
     traces: traces.size,
+    clientSpans: { total: clients.length, outside: outside.length, top },
     spansPerTrace: { median: median(sizes), max: Math.max(0, ...sizes) },
     examples: exampleTraces(spans, new Set(traces.keys())),
   };

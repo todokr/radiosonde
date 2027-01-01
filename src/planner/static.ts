@@ -5,8 +5,13 @@ import type { Decision } from "./prompt.js";
 export function staticDecisions(analysis: Analysis, functions: FunctionInfo[]): Decision[] {
   const byId = new Map(analysis.functions.map((f) => [f.id, f]));
   const chosen = new Map<string, Decision>();
-  const delegates = (f: FunctionInfo): FunctionInfo | undefined =>
-    f.lines <= 5 && f.complexity === 1 && f.calls.length === 1 && !f.externals.length ? byId.get(f.calls[0]!.to) : undefined;
+  /** The one function that does all the work of `f`. */
+  const delegates = (f: FunctionInfo): FunctionInfo | undefined => {
+    const [only, ...others] = f.calls;
+    return only && !others.length && !only.inLoop && only.confidence !== "callback" && f.complexity <= 2 && !f.externals.length && !f.unresolvedCalls.length
+      ? byId.get(only.to)
+      : undefined;
+  };
 
   for (const f of functions) {
     const loop = f.calledBy.some((c) => c.inLoop);
@@ -26,12 +31,22 @@ export function staticDecisions(analysis: Analysis, functions: FunctionInfo[]): 
     })();
     chosen.set(f.id, { id: f.id, category: f.staticCategory, instrument, reason });
   }
-  // A one-line delegate next to its instrumented target says nothing new.
+  // Judge by the first round of decisions, so that the order of the functions does not matter.
+  const spans = new Set([...chosen.values()].filter((d) => d.instrument).map((d) => d.id));
   for (const f of functions) {
     const d = chosen.get(f.id)!;
+    if (!d.instrument) continue;
+    const drop = (reason: string): unknown => chosen.set(f.id, { ...d, instrument: false, reason });
+    const has = (g: FunctionInfo | undefined): g is FunctionInfo => !!g && g !== f && spans.has(g.id) && !g.calls.some((c) => c.to === f.id);
+    // Two spans that cover the same time say one thing twice.
     const target = delegates(f);
-    if (d.instrument && d.category !== "entry_point" && target && chosen.get(target.id)?.instrument)
-      chosen.set(f.id, { ...d, instrument: false, reason: `Only delegates to ${target.name}` });
+    if (has(target)) {
+      drop(`Only delegates to ${target.name}`);
+      continue;
+    }
+    // Most calls would leave an empty span, while the function that does the work has its own.
+    const worker = f.returnsEarly && d.category !== "entry_point" && f.calls.length <= 2 && !f.externals.length ? f.calls.map((c) => byId.get(c.to)).find(has) : undefined;
+    if (worker) drop(`May return at once; ${worker.name} does the work`);
   }
   return [...chosen.values()];
 }

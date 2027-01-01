@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { functionNodes, parse, unwrapFunctions } from "../transformer/edit.js";
+import { functionNodes, parse } from "../analyzer/wrapper.js";
+import { unwrapFunctions } from "../transformer/edit.js";
 import type { Analysis, FunctionInfo } from "../types.js";
 
 /** What the planner is told about one function. */
@@ -10,6 +11,8 @@ export interface PlannerFunction {
   lines: number;
   complexity: number;
   staticCategory: string;
+  /** A condition near the top may return before any work is done. */
+  returnsEarly?: true;
   routes?: string[];
   decorators?: string[];
   externals?: string[];
@@ -68,6 +71,7 @@ export function plannerInput(analysis: Analysis, functions: FunctionInfo[]): Pla
     lines: f.lines,
     complexity: f.complexity,
     staticCategory: f.staticCategory,
+    ...(f.returnsEarly && { returnsEarly: true as const }),
     ...list("routes", f.routes),
     ...list("decorators", f.decorators),
     ...list("externals", f.externals),

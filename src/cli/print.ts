@@ -88,6 +88,12 @@ export function verification(r: VerifyReport, strictMiss: boolean): string {
       `  ${ok(!run.failures.length)} ${run.observed.length} of ${r.source.instrumented} functions produced spans, in ${s(run.traces, "trace")} (median ${run.spansPerTrace.median}, max ${run.spansPerTrace.max} per trace)`,
       ...run.failures.map((f) => `  ${ok(false)} ${f}`),
       ...list(run.warnings.map((w) => `  ! ${w}`)),
+      ...(run.clientSpans.total
+        ? [
+            `  ${run.clientSpans.outside ? "!" : ok(true)} ${run.clientSpans.outside} of ${s(run.clientSpans.total, "database or API span")} (${Math.round((run.clientSpans.outside / run.clientSpans.total) * 100)}%) had no Spanwise span above them`,
+            ...run.clientSpans.top.map((t) => `      ${t.name}  ${t.count}×`),
+          ]
+        : []),
       "",
       ...run.observed.map((o) => `  ${o.spanName}  ${o.count}×, median ${o.medianMs}ms${o.errors ? paint("red", `, ${s(o.errors, "error")}`) : ""}`),
     );

@@ -46,11 +46,13 @@ LLM にコードを送る前に、送る量と送り先を示して確認しま�
 
 `spanwise.plan.yaml` は手で直してコミットするファイルです。`spans` と `excluded` の間で項目を移せば判断を変えられます。`locked: true` を付けた項目は再生成しても残ります。
 
+Span 名の既定値は、メソッドなら `OrderService.placeOrder`、モジュールの関数なら `orders.repo.find` のようにファイルの場所を付けた形です。計装する関数を増やしても減らしても、ほかの関数の名前は変わりません。再生成でも、前の計画にある名前を引き継ぎます。名前を付け直したいときは、計画の `name` を直すか、計画を消してから `plan` を実行します。
+
 ### verify: 何を確かめるか
 
-1. **ヘルパー**: プロジェクトにある `withSpan` を `InMemorySpanExporter` につなぎ、終了時刻、ERROR、例外の伝播、戻り値、親子関係、並行実行を確かめます。
+1. **ヘルパー**: プロジェクトに生成した `withSpan` を `InMemorySpanExporter` につなぎ、終了時刻、ERROR、例外の伝播、戻り値、親子関係、並行実行を確かめます。
 2. **ソース**: 計画した関数がすべて計装されているかを確かめます。
-3. **アプリケーション**: 渡したコマンドを実行し、出た Span の名前、終了、親子関係を確かめます。Trace の例と、1 Trace に何度も出る Span も表示します。外部のサービスには送りません。
+3. **アプリケーション**: 渡したコマンドを実行し、出た Span の名前、終了、親子関係を確かめます。Trace の例、1 Trace に何度も出る Span、Spanwise の Span の外で起きた DB や API 呼び出しの割合も表示します。外部のサービスには送りません。
 
 サーバーを起動して操作する場合は `--start` と `--ready` を使います。
 
@@ -76,11 +78,19 @@ Jest はテストごとに独立したグローバルを使うため、Jest の�
     "language": "Japanese",          // 理由を書く言語
     "guidance": "決済と在庫の処理を重視する"
   },
-  "runtime": { "recordExceptionDetails": false },
-  "apply": { "checkCommand": "npx tsc --noEmit" },
+  "runtime": {
+    "importPath": "~/spanwise-runtime", // 既定ではプロジェクトの書き方に合わせる
+    "recordExceptionDetails": false
+  },
+  "apply": {
+    "formatCommand": "npx prettier --write", // 変更したファイル名を後ろに付けて実行する
+    "checkCommand": "npx tsc --noEmit"
+  },
   "verify": { "start": "npm start", "readyUrl": "http://localhost:3000/health", "command": "npm run scenario" }
 }
 ```
+
+`apply` は書き込んだあとに `formatCommand`、`checkCommand` の順で実行し、どちらかが失敗したら変更を取り消します。`checkCommand` があると Spanwise 自身の型チェックを省くので、大きなプロジェクトでは設定したほうが速くなります。
 
 例外のメッセージには引数の値が入りうるので、既定では例外の型だけを Span に残します。メッセージとスタックも残すには `recordExceptionDetails` を `true` にします。引数、戻り値、ローカル変数は記録しません。
 
