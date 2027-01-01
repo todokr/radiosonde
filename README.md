@@ -5,13 +5,12 @@ The right spans, automatically.
 Node.js / TypeScript アプリケーションを解析し、観測する価値のある関数を選んで OpenTelemetry の Span を追加し、実際に Span が出ることまで確かめる CLI です。
 
 ```
-POST /orders 73.99ms
-└─ OrderController.createOrder 62.6ms
-   └─ OrderService.placeOrder 28.52ms
-      ├─ OrderService.reserveInventory 4.64ms
-      │  └─ InventoryRepository.decrement ×2 4.42ms
-      ├─ FakePaymentGateway.charge 20.44ms
-      └─ OrderRepository.save 2.85ms
+POST /orders 74.64ms
+└─ OrderService.placeOrder 31.57ms
+   ├─ OrderService.reserveInventory 6.32ms
+   │  └─ InventoryRepository.decrement ×2 6.1ms
+   ├─ FakePaymentGateway.charge 20.54ms
+   └─ OrderRepository.save 4.09ms
 ```
 
 ## 使い方
@@ -74,11 +73,13 @@ Jest はテストごとに独立したグローバルを使うため、Jest の�
   "llm": {
     "provider": "anthropic",
     "model": "claude-opus-5-6",
+    "effort": "medium",              // low / medium / high / xhigh / max
     "allowSendingCode": false,       // true なら確認せずに送る
     "language": "Japanese",          // 理由を書く言語
     "guidance": "決済と在庫の処理を重視する"
   },
   "runtime": {
+    "file": "src/spanwise-runtime.ts",  // ヘルパーの置き場所。既定はソースの一番上のディレクトリ
     "importPath": "~/spanwise-runtime", // 既定ではプロジェクトの書き方に合わせる
     "recordExceptionDetails": false
   },
@@ -87,7 +88,12 @@ Jest はテストごとに独立したグローバルを使うため、Jest の�
     "formatCommand": "npx prettier --write", // 変更したファイル名を後ろに付けて実行する
     "checkCommand": "npx tsc --noEmit"
   },
-  "verify": { "start": "npm start", "readyUrl": "http://localhost:3000/health", "command": "npm run scenario" }
+  "verify": {
+    "start": "npm start",
+    "readyUrl": "http://localhost:3000/health",
+    "command": "npm run scenario",
+    "timeoutSeconds": 120            // 起動と実行を合わせた上限
+  }
 }
 ```
 
@@ -117,6 +123,10 @@ cd examples/order-api && npm ci && npm run db
 alias spanwise="node ../../dist/cli/main.js"
 spanwise apply && spanwise verify && spanwise rollback
 ```
+
+`npm run db` は Docker で PostgreSQL を起動します。手元の PostgreSQL を使うなら、`DATABASE_URL` で接続先を指定してください（既定は `postgres://postgres:postgres@localhost:5432/orders`）。
+
+冒頭の Trace は、このサンプルで `verify` を実行した結果から、Express と pg の Span を省いたものです。付属の計画では、`OrderService.placeOrder` と同じ時間を測ることになる `OrderController.createOrder` を外しています。
 
 ## 開発
 

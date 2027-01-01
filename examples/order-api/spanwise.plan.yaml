@@ -4,21 +4,17 @@
 version: 1
 generator:
   provider: answers
-  input: 854e6275dd615810
-  output: a1bf532431e09ed9
+  input: 38ab4541fd080b3a
+  output: faeb6f1ac1622bdb
 spans:
   - function: InventoryRepository.decrement
     file: src/inventory.repository.ts
     category: external_interaction
     reason: Stock update that can fail for lack of stock
-  - function: OrderController.createOrder
-    file: src/order.controller.ts
-    category: entry_point
-    reason: HTTP entry point for placing orders
-  - function: OrderController.getOrder
-    file: src/order.controller.ts
-    category: entry_point
-    reason: HTTP entry point for reading an order
+  - function: InventoryRepository.increment
+    file: src/inventory.repository.ts
+    category: external_interaction
+    reason: Stock update that releases a reservation
   - function: OrderRepository.findById
     file: src/order.repository.ts
     category: external_interaction
@@ -68,10 +64,14 @@ excluded:
     file: src/format.ts
     category: utility
     reason: Presentation formatting
-  - function: InventoryRepository.increment
-    file: src/inventory.repository.ts
-    category: external_interaction
-    reason: releaseInventory already covers it
+  - function: OrderController.createOrder
+    file: src/order.controller.ts
+    category: entry_point
+    reason: Same duration as OrderService.placeOrder
+  - function: OrderController.getOrder
+    file: src/order.controller.ts
+    category: entry_point
+    reason: Only waits for OrderRepository.findById
   - function: toOrder
     file: src/order.repository.ts
     category: utility
