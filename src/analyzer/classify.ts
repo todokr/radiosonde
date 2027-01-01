@@ -1,7 +1,7 @@
 import type { Category, FunctionInfo } from "../types.js";
 
 /** Packages whose calls do not leave the process. Everything else counts as an external interaction only with a matching name or layer. */
-const IO_PACKAGES =
+export const IO_PACKAGES =
   /^(pg|pg-.*|postgres|mysql2?|mongodb|mongoose|redis|ioredis|@redis\/.*|knex|typeorm|drizzle-orm|sequelize|@prisma\/.*|\.prisma|better-sqlite3|sqlite3|axios|got|undici|node-fetch|ky|fetch|stripe|nodemailer|@sendgrid\/.*|@aws-sdk\/.*|aws-sdk|@google-cloud\/.*|@azure\/.*|amqplib|kafkajs|bullmq|bull|@grpc\/.*|openai|@anthropic-ai\/.*|@slack\/.*|node:(fs|http|https|http2|net|tls|dgram|dns|child_process).*)$/;
 
 const words = (f: FunctionInfo): string =>

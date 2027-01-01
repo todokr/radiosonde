@@ -1,5 +1,5 @@
 import ts from "typescript";
-import { findRuntimeImport, findWrapper, helperCalled, HELPERS, prologueLength, type FunctionNode, type Helper } from "../analyzer/wrapper.js";
+import { findRuntimeImport, findWrapper, helperCalled, HELPERS, namedStatement, prologueLength, type FunctionNode, type Helper } from "../analyzer/wrapper.js";
 
 interface Edit {
   start: number;
@@ -79,10 +79,11 @@ function returnAnnotation(fn: FunctionNode, sf: ts.SourceFile): string {
 }
 
 /**
- * How to add a span. "outer" and "declaration" touch only the first and the last line.
+ * How to add a span. "sibling" renames the function and adds a line after it, so its body stays
+ * as it is whatever a formatter does. "outer" touches the first and the last line.
  * "body" re-indents the function, and works everywhere.
  */
-export type WrapForm = "body" | "outer" | "declaration";
+export type WrapForm = "body" | "outer" | "sibling";
 
 export interface WrapTarget {
   fn: FunctionNode;
@@ -112,15 +113,28 @@ export function wrapFunctions(sf: ts.SourceFile, targets: WrapTarget[], opts: Wr
     needed.map((h) => [h, existing?.locals[h] ?? (new RegExp(`\\b${h}\\b`).test(text) ? `spanwise${h[0]!.toUpperCase()}${h.slice(1)}` : h)]),
   ) as Record<Helper, string>;
 
+  const freeName = (name: string): string => {
+    for (let n = 1; ; n++) {
+      const candidate = `${name}Impl${n > 1 ? n : ""}`;
+      if (!new RegExp(`(?<![\\w$])${candidate.replaceAll("$", "\\$")}(?![\\w$])`).test(text)) return candidate;
+    }
+  };
   for (const { fn, spanName, form } of targets) {
-    if (form !== "body") {
-      const call = `${locals.traced}(${quote(spanName)}, `;
-      if (form === "outer") edits.push({ start: fn.getStart(sf), end: fn.getStart(sf), text: call }, { start: fn.end, end: fn.end, text: ")" });
-      else {
-        const modifiers = fn.modifiers?.filter((m) => m.kind !== ts.SyntaxKind.AsyncKeyword) ?? [];
-        const start = modifiers.length ? sf.text.slice(modifiers.at(-1)!.end).search(/\S/) + modifiers.at(-1)!.end : fn.getStart(sf);
-        edits.push({ start, end: start, text: `const ${(fn as ts.FunctionDeclaration).name!.text} = ${call}` }, { start: fn.end, end: fn.end, text: `)${style.semi}` });
-      }
+    const call = `${locals.traced}(${quote(spanName)}, `;
+    if (form === "outer") {
+      edits.push({ start: fn.getStart(sf), end: fn.getStart(sf), text: call }, { start: fn.end, end: fn.end, text: ")" });
+      continue;
+    }
+    if (form === "sibling") {
+      const { statement, name } = namedStatement(fn)!;
+      const impl = freeName(name.text);
+      const at = statement.getStart(sf);
+      const exported = statement.modifiers?.find((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+      if (exported) edits.push({ start: exported.getStart(sf), end: exported.end + /^\s*/.exec(text.slice(exported.end))![0].length, text: "" });
+      edits.push(
+        { start: name.getStart(sf), end: name.end, text: impl },
+        { start: statement.end, end: statement.end, text: `${style.eol}${indentAt(text, at)}${exported ? "export " : ""}const ${name.text} = ${call}${impl})${style.semi}` },
+      );
       continue;
     }
     const body = fn.body!;
@@ -209,9 +223,17 @@ export function unwrapFunctions(sf: ts.SourceFile, targets: FunctionNode[]): str
   for (const fn of targets) {
     const w = findWrapper(fn);
     if (!w) continue;
-    if (w.form !== "body") {
-      const from = w.form === "declaration" ? w.statement.declarationList.getStart(sf) : w.call.getStart(sf);
-      edits.push({ start: from, end: fn.getStart(sf), text: "" }, { start: fn.end, end: w.form === "declaration" ? w.statement.end : w.call.end, text: "" });
+    if (w.form === "outer") {
+      edits.push({ start: w.call.getStart(sf), end: fn.getStart(sf), text: "" }, { start: fn.end, end: w.call.end, text: "" });
+      continue;
+    }
+    if (w.form === "sibling") {
+      const { statement, name } = w.renamed;
+      const at = statement.getStart(sf);
+      if (w.statement.modifiers?.length) edits.push({ start: at, end: at, text: `${w.statement.modifiers.map((m) => m.getText(sf)).join(" ")} ` });
+      const start = w.statement.getStart(sf);
+      const gap = /\s*$/.exec(text.slice(0, start))![0].length;
+      edits.push({ start: name.getStart(sf), end: name.end, text: w.name }, { start: start - gap, end: w.statement.end, text: "" });
       continue;
     }
     const inner = w.inner.body;

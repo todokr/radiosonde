@@ -1,16 +1,13 @@
 import path from "node:path";
 import ts from "typescript";
-import { isFunctionNode, type FunctionNode } from "../analyzer/wrapper.js";
+import { isFunctionNode, namedStatement, type FunctionNode } from "../analyzer/wrapper.js";
 import type { WrapForm } from "./edit.js";
 
 /** Picks the form with the smallest diff that cannot change behavior. */
 export function wrapForm(fn: FunctionNode, inCycle: boolean): WrapForm {
   if (ts.isMethodDeclaration(fn)) return "body";
-  if (!ts.isFunctionDeclaration(fn)) {
-    // `const f = function f() {}` would look like a converted declaration when it is rolled back.
-    return ts.isFunctionExpression(fn) && fn.name ? "body" : "outer";
-  }
-  return !inCycle && canBecomeConst(fn) ? "declaration" : "body";
+  if (!ts.isFunctionDeclaration(fn)) return namedStatement(fn) ? "sibling" : "outer";
+  return !inCycle && canBecomeConst(fn) ? "sibling" : "body";
 }
 
 /**

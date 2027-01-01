@@ -90,7 +90,7 @@ Jest はテストごとに独立したグローバルを使うため、Jest の�
 }
 ```
 
-`apply` は書き込んだあとに `formatCommand`、`checkCommand` の順で実行し、どちらかが失敗したら変更を取り消します。`checkCommand` があると Spanwise 自身の型チェックを省くので、大きなプロジェクトでは設定したほうが速くなります。
+`apply` は書き込んだあとに `formatCommand`、`checkCommand` の順で実行し、どちらかが失敗したら変更を取り消します。`formatCommand` を使うと元のソースを `.spanwise/` に残し、`rollback` でそのまま戻します（適用後に編集したファイルは、包みだけを外して formatter をかけます）。`checkCommand` があると Spanwise 自身の型チェックを省くので、大きなプロジェクトでは設定したほうが速くなります。
 
 例外のメッセージには引数の値が入りうるので、既定では例外の型だけを Span に残します。メッセージとスタックも残すには `recordExceptionDetails` を `true` にします。引数、戻り値、ローカル変数は記録しません。
 

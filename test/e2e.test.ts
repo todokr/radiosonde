@@ -35,7 +35,7 @@ describe("command line", () => {
 
     write(root, "spanwise.plan.yaml", "version: 1\nspans:\n  - function: checkout\n  - function: charge\n");
     expect(JSON.parse(spanwise(root, "apply", "--yes", "--json").stdout)).toMatchObject({ applied: true, files: ["src/service.ts", "src/spanwise-runtime.ts"] });
-    expect(spanwise(root, "diff").stdout).toContain('export const checkout = traced("checkout", async function checkout(');
+    expect(spanwise(root, "diff").stdout).toContain('export const checkout = traced("checkout", checkoutImpl);');
 
     const v = spanwise(root, "verify", "--command", RUN, "--json");
     const report = JSON.parse(v.stdout);
@@ -77,7 +77,7 @@ describe("command line", () => {
 
   it("tries the other form of the wrapper when the project's check rejects the first", () => {
     const root = project(APP);
-    write(root, "check.cjs", "process.exit(/const checkout = traced/.test(require('fs').readFileSync('src/service.ts', 'utf8')) ? 1 : 0)");
+    write(root, "check.cjs", "process.exit(/checkoutImpl/.test(require('fs').readFileSync('src/service.ts', 'utf8')) ? 1 : 0)");
     write(root, "spanwise.config.json", JSON.stringify({ apply: { checkCommand: `${process.execPath} check.cjs` } }));
     write(root, "spanwise.plan.yaml", "version: 1\nspans:\n  - function: checkout\n");
     const r = spanwise(root, "apply", "--yes");
@@ -95,6 +95,9 @@ describe("command line", () => {
     config("const fs = require('fs'); for (const f of process.argv.slice(2)) fs.appendFileSync(f, '// formatted\\n');");
     expect(spanwise(root, "apply", "--yes").status).toBe(0);
     expect(["src/service.ts", "src/it's.ts", "src/spanwise-runtime.ts", "src/main.ts"].map((f) => read(root, f).endsWith("// formatted\n"))).toEqual([true, true, true, false]);
+    // The formatter's own changes go away with the spans.
+    expect(spanwise(root, "rollback", "--yes").status).toBe(0);
+    expect(read(root, "src/service.ts")).toBe(APP["src/service.ts"]);
   });
 
   it("instruments plain JavaScript, CommonJS and ESM", () => {

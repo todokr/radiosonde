@@ -10,7 +10,7 @@ import { isEsmFile, loadProject, RUNTIME_BASENAME, type ProjectFiles } from "./p
 import { findWrapper, functionNodes, helperCalled, isFunctionNode, originalBody, originalTokens, parse, type FunctionNode } from "./wrapper.js";
 
 /** Bump when the analysis output changes, to invalidate cached results. */
-const ANALYZER_VERSION = "3";
+const ANALYZER_VERSION = "4";
 
 const HTTP_VERBS = new Set(["get", "post", "put", "patch", "delete", "options", "head", "all"]);
 const FRAMEWORKS = ["express", "fastify", "koa", "hono", "@nestjs/core", "next", "react-router", "@remix-run/node", "graphql", "pg", "mysql2", "@prisma/client", "drizzle-orm", "knex", "typeorm", "mongoose", "redis", "ioredis"];
@@ -238,11 +238,13 @@ function collectFunctions(sf: ts.SourceFile, file: string, checker: ts.TypeCheck
   const out: Collected[] = [];
   const seen = new Set<ts.Node>();
 
-  const add = (node: FunctionNode, name: string, scope: string[], extra: { className?: string; kind?: FunctionKind; exported?: boolean; route?: string } = {}): void => {
+  const add = (node: FunctionNode, written: string, scope: string[], extra: { className?: string; kind?: FunctionKind; exported?: boolean; route?: string } = {}): void => {
     if (!node.body || seen.has(node)) return;
     seen.add(node);
-    const qualified = [...scope, name].join(".");
     const wrapper = findWrapper(node);
+    const name = wrapper?.form === "sibling" ? wrapper.name : written;
+    if (wrapper?.form === "sibling") extra = { ...extra, exported: hasExport(wrapper.statement) };
+    const qualified = [...scope, name].join(".");
     const unsupported = fileIssue ?? unsupportedFunction(node, name, checker);
     const start = positionIn(sf, node.getStart(sf));
     const end = positionIn(sf, node.end);
@@ -256,7 +258,7 @@ function collectFunctions(sf: ts.SourceFile, file: string, checker: ts.TypeCheck
         file,
         name: qualified,
         ...(extra.className && { className: extra.className }),
-        kind: extra.kind ?? (wrapper?.form === "declaration" ? "function" : ts.isMethodDeclaration(node) ? "method" : ts.isArrowFunction(node) ? "arrow" : ts.isFunctionExpression(node) ? "function_expression" : "function"),
+        kind: extra.kind ?? (ts.isMethodDeclaration(node) ? "method" : ts.isArrowFunction(node) ? "arrow" : ts.isFunctionExpression(node) ? "function_expression" : "function"),
         async: !!node.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword),
         exported: extra.exported ?? false,
         start,
@@ -266,6 +268,7 @@ function collectFunctions(sf: ts.SourceFile, file: string, checker: ts.TypeCheck
         lines: end.line - start.line + 1 - (wrapper?.form === "body" && wrapper.statement && wrapper.inner.body.getText(sf).includes("\n") ? 2 : 0),
         complexity: complexity(body),
         returnsEarly: returnsEarly(body),
+        awaits: awaits(body),
         decorators,
         routes: [
           ...(extra.route ? [extra.route] : []),
@@ -453,6 +456,16 @@ function returnsEarly(body: ts.ConciseBody): boolean {
     if (last && ts.isReturnStatement(last)) return true;
   }
   return false;
+}
+
+function awaits(body: ts.Node): number {
+  let n = 0;
+  const visit = (x: ts.Node): void => {
+    if (ts.isAwaitExpression(x) || (ts.isForOfStatement(x) && x.awaitModifier)) n++;
+    if (!isFunctionNode(x)) ts.forEachChild(x, visit);
+  };
+  visit(body);
+  return n;
 }
 
 function complexity(body: ts.Node): number {

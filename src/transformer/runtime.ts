@@ -84,7 +84,8 @@ ${doc("  /** @this {any} @param {any[]} args */\n")}  const wrapper = function (
   };
   // Express tells error handlers from other middleware by their number of parameters.
   Object.defineProperty(wrapper, "length", { value: fn.length, configurable: true });
-  Object.defineProperty(wrapper, "name", { value: fn.name || name, configurable: true });
+  // Spanwise renames \`save\` to \`saveImpl\` when it wraps it.
+  Object.defineProperty(wrapper, "name", { value: fn.name.replace(/Impl\\d*$/, "") || name, configurable: true });
   return ${format === "ts" ? "wrapper as unknown as F" : "/** @type {any} */ (wrapper)"};
 }
 ${format === "cjs" ? "\nmodule.exports = { traced, withSpan };\n" : ""}`;
