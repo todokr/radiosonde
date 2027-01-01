@@ -1,0 +1,6 @@
+node_modules/
+dist/
+.spanwise/
+*.tgz
+*.log
+test/.tmp/
