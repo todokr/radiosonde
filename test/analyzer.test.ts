@@ -121,12 +121,28 @@ export function onClick() { window.scrollTo(0, 0); }
     const names = spanNames(analysisOf(project(files)).functions);
     expect(names.get("app/items/repo.server.ts#find")).toBe("items.repo.find");
     expect(names.get("app/users/repo.server.ts#find")).toBe("users.repo.find");
-    expect(names.get("app/items/list.tsx#loader")).toBe("loader");
+    expect(names.get("app/items/list.tsx#loader")).toBe("items.list.loader");
+  });
+  it("names a function the same whatever else is instrumented", () => {
+    const all = analysisOf(project({ "tsconfig.json": TSCONFIG, "src/create-order.ts": "export const createOrder = () => 1;\n", "src/index.ts": "export const main = () => 1;\n", "src/a/repo.ts": "export const find = () => 1;\nexport class Repo { find() {} }\n", "src/b/repo.ts": "export const find = () => 1;\nexport class Repo { find() {} }\n", "src/x/a/repo.ts": "export const find = () => 1;\n" })).functions;
+    expect(Object.fromEntries(spanNames(all))).toEqual({
+      "src/create-order.ts#createOrder": "createOrder",
+      "src/index.ts#main": "main",
+      "src/a/repo.ts#find": "src.a.repo.find",
+      "src/a/repo.ts#Repo.find": "a.repo.Repo.find",
+      "src/b/repo.ts#find": "b.repo.find",
+      "src/b/repo.ts#Repo.find": "b.repo.Repo.find",
+      "src/x/a/repo.ts#find": "x.a.repo.find",
+    });
+    const find = all.filter((f) => f.id === "src/b/repo.ts#find");
+    expect([...spanNames(find).values()]).toEqual(["b.repo.find"]);
+    expect([...spanNames(find, new Map([[find[0]!.id, "mine"]])).values()]).toEqual(["mine"]);
+    expect([...spanNames(find, new Map([["other", "b.repo.find"]])).values()]).toEqual(["src.b.repo.find"]);
   });
   it("wraps the handler, not the composition", () => {
     const root = project(files);
     expect(apply(root, ["loader"]).skipped).toEqual([]);
-    expect(read(root, "app/items/list.tsx")).toContain('guard("reader")(async ({ user }) => {\n  return withSpan("loader", async () => {');
+    expect(read(root, "app/items/list.tsx")).toContain('guard("reader")(traced("loader", async ({ user }) => {\n');
   });
 });
 

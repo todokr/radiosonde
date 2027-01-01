@@ -91,26 +91,52 @@ export function resolvePlan(plan: Plan, analysis: Analysis): ResolvedPlan {
   return { spans: [...spans.values()], excluded, problems };
 }
 
+/** Directories and file names that say what kind of file it is, not what it is about. */
+const GENERIC = new Set(["src", "app", "lib", "source", "server", "packages", "routes", "index", "route", "page"]);
+
+const pathSegments = (f: FunctionInfo): string[] => f.file.replace(/\.[cm]?[jt]sx?$/, "").replace(/\.server$/, "").split("/");
+const plain = (s: string): string => s.replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
+
 /**
- * Default span names. A name shared by several functions (`list`, `find`) gets path segments
- * in front until it is unique: `repo.find`, `orders.repo.find`.
+ * Default names of one function, shortest first. The first depends on nothing but the function's
+ * own file and name, so adding or excluding another function does not rename it.
  */
-export function spanNames(functions: FunctionInfo[]): Map<string, string> {
-  const segments = (f: FunctionInfo): string[] => {
-    const parts = f.file.replace(/\.[cm]?[jt]sx?$/, "").replace(/\.server$/, "").split("/");
-    return parts.at(-1) === "index" ? parts.slice(0, -1) : parts;
-  };
-  const names = new Map(functions.map((f) => [f.id, f.name]));
-  for (let depth = 1; ; depth++) {
-    const groups = groupBy(functions, (f) => names.get(f.id)!);
-    const clashes = [...groups.values()].filter((g) => g.length > 1);
-    if (!clashes.length || depth > 12) return names;
-    for (const f of clashes.flat()) names.set(f.id, [...segments(f).slice(-depth), f.name].join("."));
-  }
+function nameCandidates(f: FunctionInfo): string[] {
+  const all = pathSegments(f);
+  const telling = all.filter((s) => !GENERIC.has(s));
+  const qualified = f.kind === "route_handler" || f.name.includes(".");
+  // `create-order.ts#createOrder` needs no `create-order.` in front.
+  const near = plain(telling.at(-1) ?? "") === plain(f.name) ? telling.slice(0, -1) : telling;
+  const join = (segments: string[]): string => [...segments, f.name].join(".");
+  const first = qualified ? f.name : join(near.slice(-2));
+  const longer = telling.map((_, i) => join(telling.slice(-i - 1))).filter((n) => n.length > first.length);
+  return [...new Set([first, ...longer, join(all), f.id])];
 }
 
-function groupBy<T, K>(items: T[], key: (t: T) => K): Map<K, T[]> {
-  const out = new Map<K, T[]>();
-  for (const i of items) out.set(key(i), [...(out.get(key(i)) ?? []), i]);
-  return out;
+/**
+ * Default span names: `orders.repo.find` for a function of a module, `OrderService.place` for a method.
+ * `fixed` holds the names an earlier plan gave out, by function id. They are kept.
+ */
+export function spanNames(functions: FunctionInfo[], fixed: ReadonlyMap<string, string> = new Map()): Map<string, string> {
+  const taken = new Set(fixed.values());
+  const names = new Map<string, string>();
+  let open: { f: FunctionInfo; candidates: string[] }[] = [];
+  for (const f of functions) {
+    const name = fixed.get(f.id);
+    if (name === undefined) open.push({ f, candidates: nameCandidates(f) });
+    else names.set(f.id, name);
+  }
+  while (open.length) {
+    const uses = new Map<string, number>();
+    for (const o of open) uses.set(o.candidates[0]!, (uses.get(o.candidates[0]!) ?? 0) + 1);
+    const clash: typeof open = [];
+    for (const o of open) {
+      const name = o.candidates[0]!;
+      if (o.candidates.length > 1 && (taken.has(name) || uses.get(name)! > 1)) clash.push({ f: o.f, candidates: o.candidates.slice(1) });
+      else names.set(o.f.id, name);
+    }
+    for (const n of uses.keys()) taken.add(n);
+    open = clash;
+  }
+  return names;
 }

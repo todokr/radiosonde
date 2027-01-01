@@ -28,12 +28,16 @@ const ConfigSchema = z.strictObject({
     .strictObject({
       /** Where the generated helper is written. Default: `spanwise-runtime` in the source root. */
       file: z.string().optional(),
+      /** How files import the helper, e.g. `~/spanwise-runtime`. Default: the style the project uses. */
+      importPath: z.string().optional(),
       /** Record exception messages and stacks on spans. They can contain argument values. */
       recordExceptionDetails: z.boolean().default(false),
     })
     .prefault({}),
   apply: z
     .strictObject({
+      /** Formatter to run on the changed files, e.g. `npx prettier --write`. The file names are appended. */
+      formatCommand: z.string().optional(),
       /** The project's own type check, e.g. `npx tsc --noEmit`. Changes are undone if it breaks. */
       checkCommand: z.string().optional(),
     })

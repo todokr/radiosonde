@@ -21,24 +21,45 @@ PRD 8章の「変換方式は実装初期に検証する」に対する記録で
 
 ## 関数の包み方
 
+差分が小さい順に、安全に使える形を関数ごとに選びます。
+
 ```ts
+// 1. 関数の値をそのまま包む（アロー関数、関数式）
+export const findOrder = traced("orders.findOrder", async (id: string) => {
+  // 元の本体
+});
+
+// 2. 関数宣言を const に変えて包む
+export const placeOrder = traced("orders.placeOrder", async function placeOrder(input: Input) {
+  // 元の本体
+});
+
+// 3. 本体を包む（メソッドと、2 が使えない関数宣言）
 async save(order: NewOrder): Promise<Order> {
   return withSpan("OrderRepository.save", async (): Promise<Order> => {
-    // 元の本体。トークンは変わらない
+    // 元の本体。1 段深く字下げされる
   });
 }
 ```
 
-- アロー関数で包むので、`this`、`super`、`arguments` は元の意味のまま使えます。
-- 戻り値の型注釈は内側にも写します。本体は元と同じ条件で型チェックされます。
-- 適用の前に、次のことをメモリ上で確かめます。1つでも満たさなければファイルを書きません。
-  - ラッパーを除いたトークン列が元と一致する
-  - 新しいコンパイルエラーがない
-- 推論される型が変わる関数（推論された型述語など）は、理由を表示してその関数だけスキップします。
+1 と 2 は最初と最後の行しか変わりません。3 は本体の全行で字下げが変わるため、ほかの形が使えないときだけ選びます。
+
+関数宣言は宣言より前の行からも呼べますが、`const` は呼べません。次のどれかに当てはまる宣言は 3 で包みます。
+
+- モジュールの読み込み中に、宣言より前のコードから呼ばれうる
+- 循環 import に含まれるファイルにある
+- オーバーロード、`export default`、`asserts` 型、入れ子の宣言、`new` や `.prototype` で使われる関数
+
+どの形でも、次のことが成り立ちます。
+
+- `this`、`super`、`arguments`、関数の `name` と `length` は元のままです。
+- ファイルを書く前に、包みを除いたトークン列が元と一致することを確かめます。
+- 型が変わるかコンパイルできない場合は、3 の形で試し直します。それでも型が変わる関数（推論された型述語を持つメソッドなど）は、理由を表示してスキップします。
+- `apply.checkCommand` を設定した場合、コンパイルの確認はそのコマンドに任せます。失敗したら変更を取り消し、3 の形も試します。
 
 ## ヘルパーをプロジェクト側に置く理由
 
-`withSpan` は `spanwise` パッケージから import せず、`spanwise-runtime.ts` としてプロジェクトに生成します。
+`withSpan` と `traced` は `spanwise` パッケージから import せず、`spanwise-runtime.ts` としてプロジェクトに生成します。
 PRD では `npm install -D spanwise` で入れるため、本番で `npm ci --omit=dev` をすると `spanwise` は存在しません。
 生成したヘルパーが依存するのは `@opentelemetry/api` だけです。
 

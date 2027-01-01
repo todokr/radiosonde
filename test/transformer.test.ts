@@ -53,7 +53,7 @@ describe("wrapping", () => {
   });
   for (const e of entries)
     it(`${e.name}: wraps and rolls back byte for byte`, () => {
-      expect(wrapped.get(e.file)!.match(/withSpan\(/g)).toHaveLength(e.names.length);
+      expect(wrapped.get(e.file)!.match(/(withSpan|traced)\(/g)).toHaveLength(e.names.length);
       for (const n of e.names) expect(after.functions.find((f) => f.file === e.file && f.name === n)?.instrumentation).toEqual({ by: "spanwise", spanName: n });
       expect(read(root, e.file)).toBe(e.source);
     });
@@ -62,7 +62,7 @@ describe("wrapping", () => {
     const root = ts("import path from 'node:path'\nexport const f = () => {\n  return path.sep\n}\n");
     apply(root, ["f"]);
     expect(read(root, "src/a.ts")).toBe(
-      "import path from 'node:path'\nimport { withSpan } from './spanwise-runtime.js'\nexport const f = () => {\n  return withSpan('f', () => {\n    return path.sep\n  })\n}\n",
+      "import path from 'node:path'\nimport { traced } from './spanwise-runtime.js'\nexport const f = traced('f', () => {\n  return path.sep\n})\n",
     );
   });
 
@@ -73,12 +73,12 @@ describe("wrapping", () => {
     expect([set.added.length, set.removed.length]).toEqual([1, 1]);
     const again = apply(root, [{ function: "b", name: "other" }]);
     expect(again.renamed).toHaveLength(1);
-    expect(read(root, "src/a.ts")).toContain('withSpan("other"');
-    expect(read(root, "src/a.ts").match(/withSpan\(/g)).toHaveLength(1);
+    expect(read(root, "src/a.ts")).toContain('traced("other"');
+    expect(read(root, "src/a.ts").match(/traced\(/g)).toHaveLength(1);
   });
 
   it("rolls back single functions and survives a formatter and later edits", () => {
-    const root = ts("export function a() {\n  return 1;\n}\nexport function b() {\n  return 2;\n}\n");
+    const root = ts("export const first = a();\nexport function a() {\n  return 1;\n}\nexport function b() {\n  return 2;\n}\n");
     apply(root, ["a", "b"]);
     write(
       root,
@@ -98,11 +98,42 @@ describe("wrapping", () => {
     const root = ts(source);
     // The local `withSpan` looks like a hand-written helper, so `f` counts as instrumented.
     expect(apply(root, ["f"]).skipped[0]?.reason).toMatch(/hand-written/);
-    const other = ts("const withSpan = 1;\nexport function f() {\n  return withSpan;\n}\n");
+    const other = ts("const traced = 1;\nexport function f() {\n  return traced;\n}\n");
     apply(other, ["f"]);
-    expect(read(other, "src/a.ts")).toContain("withSpan as spanwiseWithSpan");
+    expect(read(other, "src/a.ts")).toContain("traced as spanwiseTraced");
     rollback(other);
-    expect(read(other, "src/a.ts")).toBe("const withSpan = 1;\nexport function f() {\n  return withSpan;\n}\n");
+    expect(read(other, "src/a.ts")).toBe("const traced = 1;\nexport function f() {\n  return traced;\n}\n");
+  });
+});
+
+describe("the form of the wrapper", () => {
+  const form = (source: string, name = "f", extra = {}): string => {
+    const root = ts(source, extra);
+    expect(apply(root, [name]).skipped).toEqual([]);
+    const after = read(root, "src/a.ts");
+    rollback(root);
+    expect(read(root, "src/a.ts")).toBe(source);
+    return after;
+  };
+  it("touches only the first and the last line where that is safe", () => {
+    expect(form("/** Doc. */\nexport async function f<T>(a: T) {\n  return a;\n}\n")).toContain('/** Doc. */\nexport const f = traced("f", async function f<T>(a: T) {\n  return a;\n});\n');
+    expect(form("export const o = {\n  f: async () => {\n    return 1;\n  },\n};\n", "o.f")).toContain('  f: traced("o.f", async () => {\n    return 1;\n  }),\n');
+  });
+  it("keeps a declaration that is used before its line, or as a class", () => {
+    const body = /^(export )?function f\(\) \{\n  return withSpan\(/m;
+    expect(form("export const x = f();\nfunction f() {\n  return 1;\n}\n")).toMatch(body);
+    expect(form("const g = () => f();\nexport const x = [1].map(g);\nfunction f() {\n  return 1;\n}\n")).toMatch(body);
+    expect(form("export const g = () => f();\nfunction f() {\n  return 1;\n}\n")).toContain("const f = traced(");
+    expect(form("export default function f() {\n  return 1;\n}\n")).toContain("withSpan(");
+  });
+  it("keeps declarations in files that import each other", () => {
+    const b = 'import { f } from "./a.js";\nexport const b = () => f();\n';
+    expect(form('import { b } from "./b.js";\nexport function f() {\n  return 1;\n}\nexport const g = () => b();\n', "f", { "src/b.ts": b })).toContain("withSpan(");
+  });
+  it("falls back to the body when the smaller edit does not compile", () => {
+    // A function that refers to its own type cannot be inferred through a call.
+    const after = form("export function f(n: number) {\n  const again: typeof f | undefined = n ? f : undefined;\n  return again ? 1 : 2;\n}\n");
+    expect(after).toMatch(/withSpan|traced/);
   });
 });
 
@@ -126,10 +157,10 @@ export function ok() { return 1; }
   });
 
   it("skips a function whose inferred type predicate would be lost", () => {
-    const root = ts("export const defined = (x: string | undefined) => x !== undefined;\nexport const use = (xs: (string | undefined)[]): string[] => xs.filter(defined);\n");
-    const set = apply(root, ["defined", "use"]);
-    expect(set.skipped).toEqual([{ function: "src/a.ts#defined", reason: expect.stringContaining("x is string") }]);
-    expect(set.added).toEqual(["src/a.ts#use"]);
+    const root = ts("export class A {\n  defined(x: string | undefined) {\n    return x !== undefined;\n  }\n  use(xs: (string | undefined)[]): string[] {\n    return xs.filter(this.defined);\n  }\n}\nexport const defined = (x: string | undefined) => x !== undefined;\nexport const use = (xs: (string | undefined)[]): string[] => xs.filter(defined);\n");
+    const set = apply(root, ["A.defined", "A.use", "defined", "use"]);
+    expect(set.skipped).toEqual([{ function: "src/a.ts#A.defined", reason: expect.stringContaining("x is string") }]);
+    expect(set.added).toHaveLength(3);
   });
 });
 
@@ -148,6 +179,20 @@ describe("the helper", () => {
     });
     apply(bundler, ["f"]);
     expect(read(bundler, "src/lib/a.ts")).toContain('from "../spanwise-runtime";');
+    const aliased = (first: string, runtime?: object) => {
+      const root = project({
+        "tsconfig.json": JSON.stringify({ compilerOptions: { module: "ESNext", moduleResolution: "Bundler", strict: true, noEmit: true, types: ["node"], paths: { "~/*": ["./app/*"] } }, include: ["app"] }),
+        "app/x/y/a.ts": `${first}\nexport const f = () => b;\n`,
+        "app/x/c.ts": 'import { b } from "../b";\nexport const c = b;\n',
+        "app/b.ts": "export const b = 1;\n",
+        "spanwise.config.json": JSON.stringify({ runtime: runtime ?? {} }),
+      });
+      apply(root, ["f"]);
+      return /from "(.*spanwise-runtime.*)"/.exec(read(root, "app/x/y/a.ts"))![1];
+    };
+    expect(aliased('import { b } from "~/b";')).toBe("~/spanwise-runtime");
+    expect(aliased('import { b } from "../../b";')).toBe("../../spanwise-runtime");
+    expect(aliased('import { b } from "../../b";', { importPath: "~/spanwise-runtime" })).toBe("~/spanwise-runtime");
     const strip = ts('import { b } from "./b.ts";\nexport const f = () => b;\n', { "src/b.ts": "export const b = 1;\n", "tsconfig.json": TSCONFIG.replace('"strict":true', '"strict":true,"allowImportingTsExtensions":true,"noEmit":true') });
     apply(strip, ["f"]);
     expect(read(strip, "src/a.ts")).toContain('from "./spanwise-runtime.ts";');

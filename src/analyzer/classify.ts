@@ -15,7 +15,7 @@ export function classify(f: FunctionInfo): Category {
   const leaf = f.name.split(".").at(-1)!;
   if (f.routes.length || (f.exported && SSR_ENTRY.test(leaf))) return "entry_point";
   if (f.className && /\b(controller|resolver)\b/.test(w)) return "entry_point";
-  if (/\b(handler|consumer|listener)s?$/.test(w) && f.exported) return "entry_point";
+  if (/\b(handler|consumer|listener)s?(\/|$)/.test(w) && f.exported) return "entry_point";
   if (f.externals.some((p) => IO_PACKAGES.test(p))) return "external_interaction";
   if (/\b(repository|repositories|repo|dao|gateway|client|adapter)\b/.test(w) && (f.async || f.calls.length)) return "external_interaction";
   if (/\b(util|utils|helper|helpers|lib|format|formatter)\b/.test(w)) return "utility";

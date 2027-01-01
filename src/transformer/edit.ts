@@ -1,29 +1,10 @@
 import ts from "typescript";
-import { findRuntimeImport, findWrapper, isFunctionNode, prologueLength, type FunctionNode } from "../analyzer/wrapper.js";
+import { findRuntimeImport, findWrapper, helperCalled, HELPERS, prologueLength, type FunctionNode, type Helper } from "../analyzer/wrapper.js";
 
 interface Edit {
   start: number;
   end: number;
   text: string;
-}
-
-export const parse = (fileName: string, text: string): ts.SourceFile =>
-  ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true);
-
-/** Every function of a file in source order, without the arrows Spanwise inserted. */
-export function functionNodes(sf: ts.SourceFile): FunctionNode[] {
-  const local = findRuntimeImport(sf)?.local;
-  const out: FunctionNode[] = [];
-  const visit = (n: ts.Node): void => {
-    if (isFunctionNode(n)) {
-      const p = n.parent;
-      const inserted = local && ts.isCallExpression(p) && ts.isIdentifier(p.expression) && p.expression.text === local;
-      if (!inserted) out.push(n);
-    }
-    ts.forEachChild(n, visit);
-  };
-  visit(sf);
-  return out;
 }
 
 const applyEdits = (text: string, edits: Edit[]): string => {
@@ -97,9 +78,16 @@ function returnAnnotation(fn: FunctionNode, sf: ts.SourceFile): string {
   return usesThis ? "" : `: ${fn.type.getText(sf)}`;
 }
 
+/**
+ * How to add a span. "outer" and "declaration" touch only the first and the last line.
+ * "body" re-indents the function, and works everywhere.
+ */
+export type WrapForm = "body" | "outer" | "declaration";
+
 export interface WrapTarget {
   fn: FunctionNode;
   spanName: string;
+  form: WrapForm;
 }
 
 export interface WrapOptions {
@@ -119,13 +107,25 @@ export function wrapFunctions(sf: ts.SourceFile, targets: WrapTarget[], opts: Wr
     style.quote === "'" ? `'${JSON.stringify(s).slice(1, -1).replace(/\\"/g, '"').replace(/'/g, "\\'")}'` : JSON.stringify(s);
 
   const existing = findRuntimeImport(sf);
-  const taken = !existing && new RegExp(`\\bwithSpan\\b`).test(text);
-  const local = existing?.local ?? (taken ? "spanwiseWithSpan" : "withSpan");
+  const needed = HELPERS.filter((h) => existing?.locals[h] || targets.some((t) => (t.form === "body" ? "withSpan" : "traced") === h));
+  const locals = Object.fromEntries(
+    needed.map((h) => [h, existing?.locals[h] ?? (new RegExp(`\\b${h}\\b`).test(text) ? `spanwise${h[0]!.toUpperCase()}${h.slice(1)}` : h)]),
+  ) as Record<Helper, string>;
 
-  for (const { fn, spanName } of targets) {
+  for (const { fn, spanName, form } of targets) {
+    if (form !== "body") {
+      const call = `${locals.traced}(${quote(spanName)}, `;
+      if (form === "outer") edits.push({ start: fn.getStart(sf), end: fn.getStart(sf), text: call }, { start: fn.end, end: fn.end, text: ")" });
+      else {
+        const modifiers = fn.modifiers?.filter((m) => m.kind !== ts.SyntaxKind.AsyncKeyword) ?? [];
+        const start = modifiers.length ? sf.text.slice(modifiers.at(-1)!.end).search(/\S/) + modifiers.at(-1)!.end : fn.getStart(sf);
+        edits.push({ start, end: start, text: `const ${(fn as ts.FunctionDeclaration).name!.text} = ${call}` }, { start: fn.end, end: fn.end, text: `)${style.semi}` });
+      }
+      continue;
+    }
     const body = fn.body!;
     const isAsync = fn.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword);
-    const open = `${local}(${quote(spanName)}, ${isAsync ? "async " : ""}()${returnAnnotation(fn, sf)} =>`;
+    const open = `${locals.withSpan}(${quote(spanName)}, ${isAsync ? "async " : ""}()${returnAnnotation(fn, sf)} =>`;
     if (!ts.isBlock(body)) {
       edits.push({ start: body.getStart(sf), end: body.getStart(sf), text: `${open} ` }, { start: body.end, end: body.end, text: ")" });
       continue;
@@ -151,17 +151,27 @@ export function wrapFunctions(sf: ts.SourceFile, targets: WrapTarget[], opts: Wr
   // Indentation goes last at a given offset, after any closing line inserted there.
   for (const [pos, unit] of depth) edits.push({ start: pos, end: pos, text: unit });
 
+  const line = importLine(locals, existing ? specifierOf(existing.statement) : opts.specifier, existing ? (ts.isImportDeclaration(existing.statement) ? "import" : "require") : opts.module, style);
   if (!existing) {
-    const q = style.quote;
-    const binding = taken ? (opts.module === "import" ? "withSpan as spanwiseWithSpan" : "withSpan: spanwiseWithSpan") : "withSpan";
-    const line =
-      opts.module === "import"
-        ? `import { ${binding} } from ${q}${opts.specifier}${q}${style.semi}`
-        : `const { ${binding} } = require(${q}${opts.specifier}${q})${style.semi}`;
     const { pos, after } = importPosition(sf, opts.module);
     edits.unshift({ start: pos, end: pos, text: after ? style.eol + line : line + style.eol });
-  }
+  } else if (needed.some((h) => !existing.locals[h])) edits.unshift({ start: existing.statement.getStart(sf), end: existing.statement.end, text: line });
   return applyEdits(text, edits);
+}
+
+const specifierOf = (s: ts.Statement): string =>
+  ts.isImportDeclaration(s)
+    ? (s.moduleSpecifier as ts.StringLiteral).text
+    : (((s as ts.VariableStatement).declarationList.declarations[0]!.initializer as ts.CallExpression).arguments[0] as ts.StringLiteral).text;
+
+function importLine(locals: Partial<Record<Helper, string>>, specifier: string, module: "import" | "require", style: Style): string {
+  const names = [...HELPERS]
+    .sort()
+    .filter((h) => locals[h])
+    .map((h) => (locals[h] === h ? h : module === "import" ? `${h} as ${locals[h]}` : `${h}: ${locals[h]}`))
+    .join(", ");
+  const from = `${style.quote}${specifier}${style.quote}`;
+  return module === "import" ? `import { ${names} } from ${from}${style.semi}` : `const { ${names} } = require(${from})${style.semi}`;
 }
 
 function importPosition(sf: ts.SourceFile, module: "import" | "require"): { pos: number; after: boolean } {
@@ -197,8 +207,13 @@ export function unwrapFunctions(sf: ts.SourceFile, targets: FunctionNode[]): str
   };
 
   for (const fn of targets) {
-    const w = findWrapper(fn, imported.local);
+    const w = findWrapper(fn);
     if (!w) continue;
+    if (w.form !== "body") {
+      const from = w.form === "declaration" ? w.statement.declarationList.getStart(sf) : w.call.getStart(sf);
+      edits.push({ start: from, end: fn.getStart(sf), text: "" }, { start: fn.end, end: w.form === "declaration" ? w.statement.end : w.call.end, text: "" });
+      continue;
+    }
     const inner = w.inner.body;
     if (!w.statement || !ts.isBlock(inner)) {
       // Concise arrow, or a formatter or person turned the inner block into an expression.
@@ -221,8 +236,24 @@ export function unwrapFunctions(sf: ts.SourceFile, targets: FunctionNode[]): str
     } else edits.push({ start: innerClose, end: body.end - 1, text: "" });
   }
 
-  const remaining = countWrappers(sf, imported.local) - targets.filter((t) => findWrapper(t, imported.local)).length;
-  if (remaining <= 0) {
+  const left = new Map<Helper, number>();
+  const count = (n: ts.Node): void => {
+    const h = helperCalled(n);
+    if (h) left.set(h, (left.get(h) ?? 0) + 1);
+    ts.forEachChild(n, count);
+  };
+  count(sf);
+  for (const t of targets) {
+    const w = findWrapper(t);
+    const h = w && (w.form === "body" ? "withSpan" : "traced");
+    if (h) left.set(h, left.get(h)! - 1);
+  }
+  const remaining = Object.fromEntries(HELPERS.filter((h) => left.get(h)).map((h) => [h, imported.locals[h]!]));
+  const used = Object.keys(remaining).length;
+  if (used && used < Object.keys(imported.locals).length) {
+    const s = imported.statement;
+    edits.push({ start: s.getStart(sf), end: s.end, text: importLine(remaining, specifierOf(s), ts.isImportDeclaration(s) ? "import" : "require", style) });
+  } else if (!used) {
     const s = imported.statement;
     const start = s.getStart(sf);
     const before = text.slice(0, start);
@@ -239,14 +270,4 @@ export function unwrapFunctions(sf: ts.SourceFile, targets: FunctionNode[]): str
     if (ws) edits.push({ start: pos, end: pos + ws, text: "" });
   }
   return applyEdits(text, edits);
-}
-
-function countWrappers(sf: ts.SourceFile, local: string): number {
-  let n = 0;
-  const visit = (x: ts.Node): void => {
-    if (ts.isCallExpression(x) && ts.isIdentifier(x.expression) && x.expression.text === local) n++;
-    ts.forEachChild(x, visit);
-  };
-  visit(sf);
-  return n;
 }

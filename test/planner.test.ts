@@ -80,13 +80,47 @@ describe("plan", () => {
     const prep = preparePlan(analysis, config, previous);
     expect(prep.candidates.map((f) => f.name)).toEqual(["checkout", "charge"]);
     const plan = await createPlan(analysis, config, prep, { previous, ask: async (m) => answer(m, isMain) });
-    expect(plan.spans.map((s) => s.name ?? s.function)).toEqual(["charge", "checkout", "custom"]);
+    expect(plan.spans.map((s) => s.name ?? s.function)).toEqual(["a.charge", "a.checkout", "custom"]);
     expect(isEdited({ ...plan, spans: plan.spans.slice(1) })).toBe(true);
   });
   it("plans without an LLM", async () => {
     const { config, analysis } = setup('{"llm":{"provider":"static"}}');
     const plan = await createPlan(analysis, config, preparePlan(analysis, config));
     expect(plan.spans.map((s) => s.function)).toEqual(["charge", "checkout"]);
+  });
+  it("drops spans that would repeat another one or stay empty", async () => {
+    const root = project({
+      "tsconfig.json": TSCONFIG,
+      "spanwise.config.json": '{"llm":{"provider":"static"}}',
+      "src/order.service.ts": `import { save, cached } from "./order.repository.js";
+export async function place(id: string) { await save(id); await cached(id); return cached(id); }
+export async function refresh(id: string, on: boolean) {
+  if (!on) return undefined;
+  const r = await cached(id);
+  return r;
+}
+`,
+      "src/order.repository.ts": "export async function save(id: string) { return fetch(id); }\nexport async function cached(id: string) { return fetch(id); }\n",
+      "src/order.handler.ts": `import { place } from "./order.service.js";
+export async function handle(req: { id: string }) {
+  const id = req.id;
+  const r = await place(id);
+  return { r };
+}
+`,
+    });
+    const config = loadConfig(root);
+    const analysis = analysisOf(root);
+    const plan = await createPlan(analysis, config, preparePlan(analysis, config));
+    expect(plan.spans.map((s) => s.function)).toEqual(["cached", "save", "place"]);
+    expect(plan.excluded.map((s) => s.reason)).toEqual(["Only delegates to place", "Only delegates to cached"]);
+    expect(analysis.functions.filter((f) => f.returnsEarly).map((f) => f.name)).toEqual(["refresh"]);
+  });
+  it("keeps the names an earlier plan gave out", async () => {
+    const { config, analysis } = setup();
+    const previous = { version: 1, generator: { provider: "x", input: "", output: "" }, spans: [{ function: "charge", file: "src/a.ts", name: "pay", category: "utility", reason: "" }], excluded: [] } as Plan;
+    const plan = await createPlan(analysis, config, preparePlan(analysis, config, previous), { previous, ask: async (m) => answer(m, isMain) });
+    expect(plan.spans.map((s) => s.name)).toEqual(["pay", "a.checkout"]);
   });
   it("reports entries that match nothing or too much", () => {
     const root = project({ "tsconfig.json": TSCONFIG, "src/a.ts": "export const f = () => 1;\n", "src/b.ts": "export const f = () => 1;\n" });

@@ -5,6 +5,8 @@ export interface SpanRecord {
   parent?: string;
   name: string;
   scope: string;
+  /** A call to a database or another service. */
+  client?: true;
   /** Epoch milliseconds. Only on `end`. */
   start?: number;
   ms?: number;

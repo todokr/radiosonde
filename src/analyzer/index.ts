@@ -3,14 +3,14 @@ import { builtinModules } from "node:module";
 import path from "node:path";
 import ts from "typescript";
 import type { Config } from "../config.js";
-import type { Analysis, CallEdge, EdgeConfidence, FunctionInfo, FunctionKind } from "../types.js";
+import type { Analysis, CallEdge, EdgeConfidence, FunctionInfo, FunctionKind, Position } from "../types.js";
 import { readJson, sha, statePath, toPosix, writeState } from "../util.js";
 import { classify } from "./classify.js";
 import { isEsmFile, loadProject, RUNTIME_BASENAME, type ProjectFiles } from "./project.js";
-import { findRuntimeImport, findWrapper, isFunctionNode, originalTokens, type FunctionNode } from "./wrapper.js";
+import { findWrapper, functionNodes, helperCalled, isFunctionNode, originalBody, originalTokens, parse, type FunctionNode } from "./wrapper.js";
 
 /** Bump when the analysis output changes, to invalidate cached results. */
-const ANALYZER_VERSION = "2";
+const ANALYZER_VERSION = "3";
 
 const HTTP_VERBS = new Set(["get", "post", "put", "patch", "delete", "options", "head", "all"]);
 const FRAMEWORKS = ["express", "fastify", "koa", "hono", "@nestjs/core", "next", "react-router", "@remix-run/node", "graphql", "pg", "mysql2", "@prisma/client", "drizzle-orm", "knex", "typeorm", "mongoose", "redis", "ioredis"];
@@ -20,64 +20,126 @@ const IO_BUILTINS = new Set(["fs", "fs/promises", "http", "https", "http2", "net
 const WEB_FRAMEWORKS = /^(express|express-serve-static-core|fastify|koa|hono|@nestjs\/.*|react|react-dom|react-router|@remix-run\/.*|next)$/;
 const BROWSER_GLOBALS = new Set(["window", "document", "localStorage", "sessionStorage"]);
 
-export interface Collected {
+interface Collected {
   node: FunctionNode;
   info: FunctionInfo;
 }
 
 export interface ProgramAnalysis {
   analysis: Analysis;
-  project: ProjectFiles;
   program: ts.Program;
-  nodes: Map<string, Collected>;
+  order: FunctionOrder;
 }
 
-/** Cached analysis. Use {@link analyzeProgram} when AST nodes are needed. */
-export function analyze(root: string, config: Config, opts: { cache?: boolean } = {}): { analysis: Analysis; cached: boolean } {
-  const project = loadProject(root, config);
-  const key = cacheKey(project);
-  if (opts.cache !== false) {
-    const hit = readJson<{ key: string; imported?: Record<string, string>; analysis: Analysis }>(statePath(root, "cache", "analysis.json"));
-    const fresh = (file: string, hash: string): boolean => fs.existsSync(file) && sha(fs.readFileSync(file, "utf8")) === hash;
-    if (hit?.key === key && Object.entries(hit.imported ?? {}).every(([f, h]) => fresh(f, h))) return { analysis: { ...hit.analysis, root }, cached: true };
-  }
-  const { analysis, program } = analyzeProgram(project);
-  // Sources reached only through imports, such as a neighboring package, are not in `rootNames`.
-  const listed = new Set(project.rootNames.map((f) => path.resolve(f)));
-  const imported = program
-    .getSourceFiles()
-    .filter((f) => !f.fileName.includes("/node_modules/") && !program.isSourceFileDefaultLibrary(f) && !listed.has(path.resolve(f.fileName)))
-    .map((f) => [f.fileName, sha(f.text)]);
-  writeState(root, "cache/analysis.json", JSON.stringify({ key, imported: Object.fromEntries(imported), analysis }));
-  return { analysis, cached: false };
+/** Function id -> position in {@link functionNodes} of its file. Instrumenting does not change it. */
+export type FunctionOrder = Record<string, number>;
+
+interface CacheEntry {
+  /** Settings and dependencies. */
+  key: string;
+  /** Every source file of the program, by absolute path. */
+  files: Record<string, { raw: string; code: string }>;
+  order: FunctionOrder;
+  analysis: Analysis;
 }
+
+export interface AnalyzeResult {
+  analysis: Analysis;
+  cached: boolean;
+  order: FunctionOrder;
+  /** Only when it had to be built. */
+  program?: ts.Program;
+}
+
+/** Cached analysis. Code that changed in format or in Spanwise's own wrappers alone stays cached. */
+export function analyze(root: string, config: Config, opts: { cache?: boolean; project?: ProjectFiles } = {}): AnalyzeResult {
+  const project = opts.project ?? loadProject(root, config);
+  const key = cacheKey(project);
+  const store = (e: CacheEntry): void => writeState(root, "cache/analysis.json", JSON.stringify(e));
+  if (opts.cache !== false) {
+    const hit = readJson<CacheEntry>(statePath(root, "cache", "analysis.json"));
+    const changed = hit?.key === key && hit.files ? refresh(root, hit) : undefined;
+    if (hit && changed !== undefined) {
+      if (changed) store(hit);
+      return { analysis: { ...hit.analysis, root }, cached: true, order: hit.order };
+    }
+  }
+  const { analysis, program, order } = analyzeProgram(project);
+  const files: CacheEntry["files"] = {};
+  for (const sf of program.getSourceFiles())
+    if (!sf.fileName.includes("/node_modules/") && !program.isSourceFileDefaultLibrary(sf) && !isRuntimeFile(sf.fileName)) files[path.resolve(sf.fileName)] = { raw: sha(sf.text), code: codeHash(sf) };
+  store({ key, files, order, analysis });
+  return { analysis, cached: false, order, program };
+}
+
+/** Hash of the code without formatting, comments and wrappers. */
+function codeHash(sf: ts.SourceFile): string {
+  // In JavaScript, JSDoc carries types.
+  const docs = /\.[cm]?jsx?$/.test(sf.fileName) ? (sf.text.match(/\/\*\*[\s\S]*?\*\//g) ?? []).map((d) => d.replace(/[\s*]+/g, " ")) : [];
+  return sha(...(/\.json$/.test(sf.fileName) ? [sf.text] : originalTokens(sf, sf)), ...docs);
+}
+
+/** Brings positions and wrappers up to date. `undefined` when the code itself changed. */
+function refresh(root: string, hit: CacheEntry): boolean | undefined {
+  let changed = false;
+  const byFile = new Map<string, FunctionInfo[]>();
+  for (const f of hit.analysis.functions) byFile.set(path.resolve(root, f.file), [...(byFile.get(path.resolve(root, f.file)) ?? []), f]);
+  for (const [file, known] of Object.entries(hit.files)) {
+    if (!fs.existsSync(file)) return undefined;
+    const text = fs.readFileSync(file, "utf8");
+    const raw = sha(text);
+    if (raw === known.raw) continue;
+    const sf = parse(file, text);
+    if (codeHash(sf) !== known.code) return undefined;
+    known.raw = raw;
+    changed = true;
+    const nodes = functionNodes(sf);
+    for (const f of byFile.get(file) ?? []) {
+      const node = nodes[hit.order[f.id]!]!;
+      f.start = positionIn(sf, node.getStart(sf));
+      f.end = positionIn(sf, node.end);
+      const wrapper = findWrapper(node);
+      if (wrapper) f.instrumentation = { by: "spanwise", spanName: wrapper.spanName };
+      else if (f.instrumentation?.by === "spanwise") delete f.instrumentation;
+    }
+  }
+  return changed;
+}
+
+const positionIn = (sf: ts.SourceFile, offset: number): Position => {
+  const { line, character } = sf.getLineAndCharacterOfPosition(offset);
+  return { line: line + 1, column: character + 1, offset };
+};
 
 function cacheKey(project: ProjectFiles): string {
   const extra = ["package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "node_modules/.package-lock.json"]
     .map((f) => path.join(project.root, f))
     .filter((f) => fs.existsSync(f));
-  const contents = [...project.rootNames, ...extra].flatMap((f) => [f, fs.readFileSync(f, "utf8")]);
-  return sha(ANALYZER_VERSION, ts.version, JSON.stringify(project.options), project.files.join("\n"), ...contents);
+  const roots = project.rootNames.filter((f) => !isRuntimeFile(f));
+  return sha(ANALYZER_VERSION, ts.version, JSON.stringify(project.options), roots.join("\n"), project.files.join("\n"), ...extra.flatMap((f) => [f, fs.readFileSync(f, "utf8")]));
 }
 
-export function analyzeProgram(project: ProjectFiles, host?: ts.CompilerHost): ProgramAnalysis {
-  const program = ts.createProgram({ rootNames: project.rootNames, options: project.options, ...(host && { host }) });
+function analyzeProgram(project: ProjectFiles): ProgramAnalysis {
+  const program = ts.createProgram({ rootNames: project.rootNames, options: project.options });
   const checker = program.getTypeChecker();
   const selected = new Set(project.files);
 
   const byNode = new Map<ts.Node, Collected>();
+  const order: FunctionOrder = {};
   const nodes = new Map<string, Collected>();
 
   for (const sf of program.getSourceFiles()) {
-    if (sf.isDeclarationFile || program.isSourceFileFromExternalLibrary(sf) || sf.fileName.includes("/node_modules/") || isRuntimeFile(sf)) continue;
+    if (sf.isDeclarationFile || program.isSourceFileFromExternalLibrary(sf) || sf.fileName.includes("/node_modules/") || isRuntimeFile(sf.fileName)) continue;
     const file = path.resolve(sf.fileName);
     const fileIssue = selected.has(file) ? unsupportedFile(sf, file, project) : "outside the analyzed files";
+    const inFile = new Map(functionNodes(sf).map((n, i) => [n as ts.Node, i]));
     for (const c of collectFunctions(sf, toPosix(path.relative(project.root, file)), checker, fileIssue)) {
       let id = c.info.id;
       for (let n = 2; nodes.has(id); n++) id = `${c.info.id}~${n}`;
       c.info.id = id;
       if (id.includes("~")) c.info.name += id.slice(id.lastIndexOf("~"));
       nodes.set(id, c);
+      order[id] = inFile.get(c.node)!;
       byNode.set(c.node, c);
     }
   }
@@ -110,13 +172,12 @@ export function analyzeProgram(project: ProjectFiles, host?: ts.CompilerHost): P
       },
       functions,
     },
-    project,
     program,
-    nodes,
+    order,
   };
 }
 
-const isRuntimeFile = (sf: ts.SourceFile): boolean => path.basename(sf.fileName).replace(/\.[cm]?[jt]s$/, "") === RUNTIME_BASENAME;
+const isRuntimeFile = (file: string): boolean => path.basename(file).replace(/\.[cm]?[jt]s$/, "") === RUNTIME_BASENAME;
 
 function unsupportedFile(sf: ts.SourceFile, file: string, project: ProjectFiles): string | undefined {
   if (/\.client\.[cm]?[jt]sx?$/.test(file)) return "runs in the browser (.client file)";
@@ -131,10 +192,13 @@ function unsupportedFile(sf: ts.SourceFile, file: string, project: ProjectFiles)
 // Function collection
 // ---------------------------------------------------------------------------
 
+/** Looks through parentheses, type assertions and Spanwise's own `traced(...)`. */
 const skipOuter = (n: ts.Expression): ts.Expression => {
-  while (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n) || ts.isTypeAssertionExpression(n))
-    n = n.expression;
-  return n;
+  for (;;) {
+    if (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n) || ts.isTypeAssertionExpression(n)) n = n.expression;
+    else if (helperCalled(n) === "traced" && (n as ts.CallExpression).arguments[1]) n = (n as ts.CallExpression).arguments[1]!;
+    else return n;
+  }
 };
 
 const propName = (n: ts.PropertyName): string | undefined =>
@@ -173,22 +237,17 @@ const inlineFunctions = (call: ts.CallExpression): FunctionNode[] =>
 function collectFunctions(sf: ts.SourceFile, file: string, checker: ts.TypeChecker, fileIssue: string | undefined): Collected[] {
   const out: Collected[] = [];
   const seen = new Set<ts.Node>();
-  const local = findRuntimeImport(sf)?.local;
 
   const add = (node: FunctionNode, name: string, scope: string[], extra: { className?: string; kind?: FunctionKind; exported?: boolean; route?: string } = {}): void => {
     if (!node.body || seen.has(node)) return;
     seen.add(node);
     const qualified = [...scope, name].join(".");
-    const wrapper = findWrapper(node, local);
+    const wrapper = findWrapper(node);
     const unsupported = fileIssue ?? unsupportedFunction(node, name, checker);
-    const pos = (offset: number) => {
-      const { line, character } = sf.getLineAndCharacterOfPosition(offset);
-      return { line: line + 1, column: character + 1, offset };
-    };
-    const start = pos(node.getStart(sf));
-    const end = pos(node.end);
+    const start = positionIn(sf, node.getStart(sf));
+    const end = positionIn(sf, node.end);
     const decorators = ts.canHaveDecorators(node) ? (ts.getDecorators(node) ?? []).map((d) => d.expression.getText(sf)) : [];
-    const body = wrapper?.inner.body ?? node.body;
+    const body = originalBody(node);
     const manual = !wrapper && (decorators.some((d) => /^(Span|Traced?|WithSpan|OtelSpan|NewSpan)\b/i.test(d)) || hasManualSpan(node, body));
     out.push({
       node,
@@ -197,15 +256,16 @@ function collectFunctions(sf: ts.SourceFile, file: string, checker: ts.TypeCheck
         file,
         name: qualified,
         ...(extra.className && { className: extra.className }),
-        kind: extra.kind ?? (ts.isMethodDeclaration(node) ? "method" : ts.isArrowFunction(node) ? "arrow" : ts.isFunctionExpression(node) ? "function_expression" : "function"),
+        kind: extra.kind ?? (wrapper?.form === "declaration" ? "function" : ts.isMethodDeclaration(node) ? "method" : ts.isArrowFunction(node) ? "arrow" : ts.isFunctionExpression(node) ? "function_expression" : "function"),
         async: !!node.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword),
         exported: extra.exported ?? false,
         start,
         end,
         params: node.parameters.map((p) => ({ name: p.name.getText(sf), ...(p.type && { type: p.type.getText(sf) }) })),
         // The wrapper adds a line above and one below a multi-line body.
-        lines: end.line - start.line + 1 - (wrapper?.statement && wrapper.inner.body.getText(sf).includes("\n") ? 2 : 0),
+        lines: end.line - start.line + 1 - (wrapper?.form === "body" && wrapper.statement && wrapper.inner.body.getText(sf).includes("\n") ? 2 : 0),
         complexity: complexity(body),
+        returnsEarly: returnsEarly(body),
         decorators,
         routes: [
           ...(extra.route ? [extra.route] : []),
@@ -219,7 +279,7 @@ function collectFunctions(sf: ts.SourceFile, file: string, checker: ts.TypeCheck
         externals: [],
         unresolvedCalls: [],
         staticCategory: "utility",
-        hash: sha(originalTokens(node, sf, local).join(" ")),
+        hash: sha(originalTokens(node, sf).join(" ")),
         ...(unsupported && { unsupported }),
         ...(wrapper ? { instrumentation: { by: "spanwise" as const, spanName: wrapper.spanName } } : manual ? { instrumentation: { by: "manual" as const } } : {}),
       },
@@ -304,6 +364,7 @@ function hasManualSpan(fn: FunctionNode, body: ts.Node): boolean {
     return !!name && /^(startActiveSpan|startSpan|startInactiveSpan|(with|in|run|record)\w*(Span|Trace|Tracing)|traced?|instrument)$/.test(name);
   };
   let p: ts.Node = fn.parent;
+  if (helperCalled(p)) p = p.parent;
   while (ts.isCallExpression(p)) {
     if (spanCall(p.expression) || (ts.isCallExpression(p.expression) && spanCall(p.expression.expression))) return true;
     p = p.parent;
@@ -379,6 +440,19 @@ function markBrowserOnly(functions: FunctionInfo[]): void {
       }
     }
   }
+}
+
+/** `if (...) return` among the first statements, before anything is awaited. */
+function returnsEarly(body: ts.ConciseBody): boolean {
+  if (!ts.isBlock(body)) return false;
+  const awaits = (n: ts.Node): boolean => ts.isAwaitExpression(n) || (!isFunctionNode(n) && !!ts.forEachChild(n, (c) => awaits(c) || undefined));
+  for (const s of body.statements.slice(0, -1)) {
+    if (awaits(s)) return false;
+    if (!ts.isIfStatement(s)) continue;
+    const last = ts.isBlock(s.thenStatement) ? s.thenStatement.statements.at(-1) : s.thenStatement;
+    if (last && ts.isReturnStatement(last)) return true;
+  }
+  return false;
 }
 
 function complexity(body: ts.Node): number {
@@ -461,7 +535,7 @@ class CallGraph {
     const target = ts.isPropertyAccessExpression(callee) ? callee.name : ts.isElementAccessExpression(callee) ? callee.argumentExpression : callee;
     if (isFunctionNode(target)) return;
     const symbol = this.deref(this.checker.getSymbolAtLocation(target));
-    if (symbol?.declarations?.some((d) => isRuntimeFile(d.getSourceFile()))) return;
+    if (symbol?.declarations?.some((d) => isRuntimeFile(d.getSourceFile().fileName))) return;
     const found = this.functionsOf(symbol);
     if (found.length) {
       for (const [c, confidence] of found) this.edge(from, c.info, confidence, inLoop);

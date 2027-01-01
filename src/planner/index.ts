@@ -135,7 +135,8 @@ function assemble(analysis: Analysis, generator: Plan["generator"], prep: Prepar
   const spans = keep(previous?.spans);
   const excluded = keep(previous?.excluded);
 
-  const names = spanNames(prep.candidates.filter((f) => decisions.get(f.id)?.instrument));
+  const before = new Map(previous ? resolvePlan(previous, analysis).spans.map((s) => [s.fn.id, s.spanName]) : []);
+  const names = spanNames(prep.candidates.filter((f) => decisions.get(f.id)?.instrument), before);
   for (const f of prep.candidates) {
     const d = decisions.get(f.id);
     if (!d) continue;

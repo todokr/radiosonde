@@ -2,7 +2,7 @@ import { z } from "zod";
 import { CATEGORIES } from "../types.js";
 
 /** Bump when the prompt or the schema changes, to invalidate cached answers. */
-export const PROMPT_VERSION = "1";
+export const PROMPT_VERSION = "2";
 
 export const AnswerSchema = z.object({
   decisions: z.array(
@@ -41,7 +41,8 @@ Give a function a span when its timing or failure would be worth seeing on its o
 
 Leave a function out when a span would be noise:
 - utilities, mappers, validators, getters, formatters, factories, and startup or dependency wiring
-- thin pass-through functions that only delegate to one function that already has a span
+- functions that add little around a single call to a function that has a span, also when they are entry points: a handler and a service method that cover the same time are one step, so keep the one whose name says more
+- functions that often return at once, such as a cache or feature check (see returnsEarly), when the function they call to do the real work can have the span instead
 - small synchronous code that finishes in microseconds
 - functions called many times per request (see calledInLoop), unless each call does IO
 - trivial handlers such as health checks
