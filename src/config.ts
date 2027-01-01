@@ -36,6 +36,11 @@ const ConfigSchema = z.strictObject({
     .prefault({}),
   apply: z
     .strictObject({
+      /**
+       * `auto` picks the form with the smallest diff. `body` always wraps the body, which keeps
+       * every declaration as it is, for projects whose linter checks their order.
+       */
+      wrap: z.enum(["auto", "body"]).default("auto"),
       /** Formatter to run on the changed files, e.g. `npx prettier --write`. The file names are appended. */
       formatCommand: z.string().optional(),
       /** The project's own type check, e.g. `npx tsc --noEmit`. Changes are undone if it breaks. */
