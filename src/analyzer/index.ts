@@ -37,11 +37,18 @@ export function analyze(root: string, config: Config, opts: { cache?: boolean } 
   const project = loadProject(root, config);
   const key = cacheKey(project);
   if (opts.cache !== false) {
-    const hit = readJson<{ key: string; analysis: Analysis }>(statePath(root, "cache", "analysis.json"));
-    if (hit?.key === key) return { analysis: { ...hit.analysis, root }, cached: true };
+    const hit = readJson<{ key: string; imported?: Record<string, string>; analysis: Analysis }>(statePath(root, "cache", "analysis.json"));
+    const fresh = (file: string, hash: string): boolean => fs.existsSync(file) && sha(fs.readFileSync(file, "utf8")) === hash;
+    if (hit?.key === key && Object.entries(hit.imported ?? {}).every(([f, h]) => fresh(f, h))) return { analysis: { ...hit.analysis, root }, cached: true };
   }
-  const { analysis } = analyzeProgram(project);
-  writeState(root, "cache/analysis.json", JSON.stringify({ key, analysis }));
+  const { analysis, program } = analyzeProgram(project);
+  // Sources reached only through imports, such as a neighboring package, are not in `rootNames`.
+  const listed = new Set(project.rootNames.map((f) => path.resolve(f)));
+  const imported = program
+    .getSourceFiles()
+    .filter((f) => !f.fileName.includes("/node_modules/") && !program.isSourceFileDefaultLibrary(f) && !listed.has(path.resolve(f.fileName)))
+    .map((f) => [f.fileName, sha(f.text)]);
+  writeState(root, "cache/analysis.json", JSON.stringify({ key, imported: Object.fromEntries(imported), analysis }));
   return { analysis, cached: false };
 }
 
@@ -49,7 +56,6 @@ function cacheKey(project: ProjectFiles): string {
   const extra = ["package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "node_modules/.package-lock.json"]
     .map((f) => path.join(project.root, f))
     .filter((f) => fs.existsSync(f));
-  // `files` can name sources imported from outside the tsconfig, so hash the names too.
   const contents = [...project.rootNames, ...extra].flatMap((f) => [f, fs.readFileSync(f, "utf8")]);
   return sha(ANALYZER_VERSION, ts.version, JSON.stringify(project.options), project.files.join("\n"), ...contents);
 }

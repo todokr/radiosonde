@@ -1,11 +1,11 @@
-import { styleText } from "node:util";
+import util from "node:util";
 import { CATEGORIES, type Analysis, type Plan } from "../types.js";
 import type { InstrumentationReport } from "../report.js";
 import type { ChangeSet } from "../transformer/index.js";
 import type { TraceNode, VerifyReport } from "../verifier/index.js";
 
 const color = process.stdout.isTTY && !process.env["NO_COLOR"];
-const paint = (style: Parameters<typeof styleText>[0], s: string): string => (color && typeof styleText === "function" ? styleText(style, s) : s);
+const paint = (style: Parameters<typeof util.styleText>[0], s: string): string => (color && typeof util.styleText === "function" ? util.styleText(style, s) : s);
 const ok = (b: boolean): string => (b ? paint("green", "✓") : paint("red", "✗"));
 const bold = (s: string): string => paint("bold", s);
 const dim = (s: string): string => paint("dim", s);

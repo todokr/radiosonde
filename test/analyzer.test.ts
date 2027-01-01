@@ -66,6 +66,22 @@ router.post("/inline", async () => create(1));
   });
 });
 
+it("shows a neighboring package in the call graph, but never instruments it", () => {
+  const root = project({
+    "web/package.json": '{"name":"web","type":"module"}',
+    "web/tsconfig.json": TSCONFIG.replace('"rootDir":"src",', ""),
+    "web/src/a.ts": 'import { shared } from "../../shared/src/b.js";\nexport const f = () => shared();\n',
+    "shared/src/b.ts": "export function shared() { return 1; }\nexport function unused() { return 2; }\n",
+  });
+  const web = `${root}/web`;
+  const a = analysisOf(web);
+  expect(a.functions.map((f) => [f.name, f.unsupported])).toEqual([["shared", "outside the analyzed files"], ["f", undefined]]);
+  const config = loadConfig(web);
+  expect(analyze(web, config).cached).toBe(true);
+  write(root, "shared/src/b.ts", "export function shared() { return 3; }\n");
+  expect(analyze(web, config).cached).toBe(false);
+});
+
 describe("server-rendered applications", () => {
   const files = {
     "tsconfig.json": SSR_TSCONFIG,

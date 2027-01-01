@@ -1,3 +1,121 @@
 # Spanwise
 
 The right spans, automatically.
+
+Node.js / TypeScript アプリケーションを解析し、観測する価値のある関数を選んで OpenTelemetry の Span を追加し、実際に Span が出ることまで確かめる CLI です。
+
+```
+POST /orders 73.99ms
+└─ OrderController.createOrder 62.6ms
+   └─ OrderService.placeOrder 28.52ms
+      ├─ OrderService.reserveInventory 4.64ms
+      │  └─ InventoryRepository.decrement ×2 4.42ms
+      ├─ FakePaymentGateway.charge 20.44ms
+      └─ OrderRepository.save 2.85ms
+```
+
+## 使い方
+
+npm には未公開です。`spanwise` という名前は別のパッケージが使っているので、`npm install spanwise` はしないでください。
+
+```sh
+npm install -D github:todokr/spanwise
+npm install @opentelemetry/api        # 計装したコードが使う唯一の依存
+
+npx spanwise analyze                  # 関数と呼び出し関係を調べる
+npx spanwise plan                     # Span を付ける関数を LLM が選ぶ → spanwise.plan.yaml
+npx spanwise apply                    # Diff を見せて、確認してから書き換える
+npx spanwise verify --command "npm run test:e2e"
+npx spanwise report                   # 計装の状況と、計画からのずれ
+npx spanwise rollback                 # 元に戻す
+```
+
+Node.js 20.6 以上で動きます。どのコマンドも `--json` で機械可読な出力になります。端末以外から実行するときは `plan` と `apply` と `rollback` に `--yes` が必要です。
+
+### plan: 誰が選ぶか
+
+| `--provider` | 内容 |
+|---|---|
+| `anthropic`（既定） | Anthropic API。`ANTHROPIC_API_KEY` を使う |
+| `claude-cli` | サインイン済みの Claude Code を使う |
+| `static` | LLM を使わず、名前と構造の規則だけで選ぶ。コードは送信しない |
+
+AI エージェントが自分で判断することもできます。`plan --dry-run --json` が指示・入力・回答の JSON Schema を出すので、その形式の回答を `plan --answers <file>` に渡します。
+
+LLM にコードを送る前に、送る量と送り先を示して確認します。`--dry-run` で送る内容をそのまま見られます。認証情報らしい値は伏せますが、検出は完全ではありません。同じ入力への回答はキャッシュされます。
+
+`spanwise.plan.yaml` は手で直してコミットするファイルです。`spans` と `excluded` の間で項目を移せば判断を変えられます。`locked: true` を付けた項目は再生成しても残ります。
+
+### verify: 何を確かめるか
+
+1. **ヘルパー**: プロジェクトにある `withSpan` を `InMemorySpanExporter` につなぎ、終了時刻、ERROR、例外の伝播、戻り値、親子関係、並行実行を確かめます。
+2. **ソース**: 計画した関数がすべて計装されているかを確かめます。
+3. **アプリケーション**: 渡したコマンドを実行し、出た Span の名前、終了、親子関係を確かめます。Trace の例と、1 Trace に何度も出る Span も表示します。外部のサービスには送りません。
+
+サーバーを起動して操作する場合は `--start` と `--ready` を使います。
+
+```sh
+npx spanwise verify --start "npm start" --ready http://localhost:3000/health --command "npm run scenario"
+```
+
+Jest はテストごとに独立したグローバルを使うため、Jest の中で動くコードの Span は記録できません。
+
+## 設定
+
+`spanwise.config.json`（任意）:
+
+```jsonc
+{
+  "tsconfig": "tsconfig.app.json",
+  "include": ["src/**"],
+  "exclude": ["src/generated/**"],
+  "llm": {
+    "provider": "anthropic",
+    "model": "claude-opus-5-6",
+    "allowSendingCode": false,       // true なら確認せずに送る
+    "language": "Japanese",          // 理由を書く言語
+    "guidance": "決済と在庫の処理を重視する"
+  },
+  "runtime": { "recordExceptionDetails": false },
+  "apply": { "checkCommand": "npx tsc --noEmit" },
+  "verify": { "start": "npm start", "readyUrl": "http://localhost:3000/health", "command": "npm run scenario" }
+}
+```
+
+例外のメッセージには引数の値が入りうるので、既定では例外の型だけを Span に残します。メッセージとスタックも残すには `recordExceptionDetails` を `true` にします。引数、戻り値、ローカル変数は記録しません。
+
+## 計装しないもの
+
+- generator 関数、constructor、getter / setter
+- React のコンポーネントとフック、`*.client.*`、`"use client"`、DOM を使うコード、それらからしか呼ばれない関数
+- すでに手書きの Span がある関数
+- 包むと型や意味が変わる関数
+- プロジェクトルートの外にある関数（Call Graph には載ります）
+
+`async` でない関数が Prisma や Knex のような遅延クエリを返す場合、Span はクエリの実行を待たずに終わります。待つとクエリが二重に実行されるためです。
+
+## サンプル
+
+[`examples/order-api`](examples/order-api) は Express + TypeScript + PostgreSQL の小さな API です。コミットしてあるのは計装前の状態です。
+
+```sh
+npm ci && npm run build               # リポジトリのルートで
+cd examples/order-api && npm ci && npm run db
+alias spanwise="node ../../dist/cli/main.js"
+spanwise apply && spanwise verify && spanwise rollback
+```
+
+## 開発
+
+```sh
+npm ci
+npm test
+npm run typecheck
+```
+
+- `src/analyzer`: TypeScript Compiler API による関数の抽出と Call Graph
+- `src/planner`: LLM への入力、回答の検証、計画の組み立て
+- `src/transformer`: 計装の追加と削除、生成するヘルパー
+- `src/verifier`: ヘルパーの検査と、アプリケーション実行時の Span の記録
+
+変換方式を選んだ理由は [docs/transform-strategy.md](docs/transform-strategy.md) にあります。
