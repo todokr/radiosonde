@@ -1,0 +1,98 @@
+# Spanwise instrumentation plan. Review it, edit it, commit it, then run `spanwise apply`.
+# Move an entry between `spans` and `excluded` to change the decision.
+# Add `locked: true` to keep an entry when the plan is regenerated.
+version: 1
+generator:
+  provider: answers
+  input: 854e6275dd615810
+  output: a1bf532431e09ed9
+spans:
+  - function: InventoryRepository.decrement
+    file: src/inventory.repository.ts
+    category: external_interaction
+    reason: Stock update that can fail for lack of stock
+  - function: OrderController.createOrder
+    file: src/order.controller.ts
+    category: entry_point
+    reason: HTTP entry point for placing orders
+  - function: OrderController.getOrder
+    file: src/order.controller.ts
+    category: entry_point
+    reason: HTTP entry point for reading an order
+  - function: OrderRepository.findById
+    file: src/order.repository.ts
+    category: external_interaction
+    reason: Persistence boundary
+  - function: OrderRepository.save
+    file: src/order.repository.ts
+    category: external_interaction
+    reason: Persistence boundary
+  - function: OrderService.placeOrder
+    file: src/order.service.ts
+    category: business_operation
+    reason: Critical business operation
+  - function: OrderService.releaseInventory
+    file: src/order.service.ts
+    category: business_operation
+    reason: Compensation step after a failed order
+  - function: OrderService.reserveInventory
+    file: src/order.service.ts
+    category: business_operation
+    reason: Distinct step with external side effects
+  - function: FakePaymentGateway.charge
+    file: src/payment.gateway.ts
+    category: external_interaction
+    reason: Payment provider boundary
+excluded:
+  - function: createApp
+    file: src/app.ts
+    category: utility
+    reason: Startup wiring
+  - function: GET /health
+    file: src/app.ts
+    category: entry_point
+    reason: Trivial health check
+  - function: handleError
+    file: src/app.ts
+    category: utility
+    reason: Maps errors to status codes
+  - function: createPool
+    file: src/db.ts
+    category: utility
+    reason: Startup factory
+  - function: migrate
+    file: src/db.ts
+    category: external_interaction
+    reason: Runs once at startup, outside requests
+  - function: formatCurrency
+    file: src/format.ts
+    category: utility
+    reason: Presentation formatting
+  - function: InventoryRepository.increment
+    file: src/inventory.repository.ts
+    category: external_interaction
+    reason: releaseInventory already covers it
+  - function: toOrder
+    file: src/order.repository.ts
+    category: utility
+    reason: Row mapper
+  - function: OrderService.findOrder
+    file: src/order.service.ts
+    category: business_operation
+    reason: Only delegates to OrderRepository.findById
+  - function: parseItem
+    file: src/order.validation.ts
+    category: utility
+    reason: Small validator called per item
+  - function: parseOrderRequest
+    file: src/order.validation.ts
+    category: utility
+    reason: Request validation
+  - function: calculatePrice
+    file: src/pricing.ts
+    category: domain_logic
+    reason: Fast synchronous calculation
+  - function: calculateTax
+    file: src/pricing.ts
+    category: domain_logic
+    reason: Small deterministic calculation

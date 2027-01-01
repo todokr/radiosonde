@@ -1,0 +1,48 @@
+{
+  "name": "spanwise",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The right spans, automatically. Picks the functions worth observing and instruments them with OpenTelemetry.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "engines": {
+    "node": ">=20.6.0"
+  },
+  "bin": {
+    "spanwise": "dist/cli/main.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && vitest run",
+    "prepare": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "tsx": "^4.23.18",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "@opentelemetry/api": "~1.9.1",
+    "@opentelemetry/context-async-hooks": "^2.12.2",
+    "@opentelemetry/sdk-trace": "^2.12.2",
+    "commander": "^14.0.3",
+    "diff": "^10.0.1",
+    "typescript": "^6.0.3",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  }
+}

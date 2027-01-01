@@ -1,0 +1,238 @@
+#!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
+import readline from "node:readline/promises";
+import { execSync } from "node:child_process";
+import { Command, InvalidArgumentError, Option } from "commander";
+import { analyze } from "../analyzer/index.js";
+import { findHelper } from "../analyzer/project.js";
+import { loadConfig, type Config } from "../config.js";
+import { createPlan, preparePlan } from "../planner/index.js";
+import { answerJsonSchema, SYSTEM } from "../planner/prompt.js";
+import { readAnswers } from "../planner/providers.js";
+import { isEdited, readPlan, writePlan } from "../plan.js";
+import { buildReport } from "../report.js";
+import { formatDiff, planChanges, revertChanges, rollbackChanges, writeChanges, type ChangeSet } from "../transformer/index.js";
+import { SpanwiseError, type Plan } from "../types.js";
+import { verify } from "../verifier/index.js";
+import * as print from "./print.js";
+
+const version = (JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string }).version;
+
+interface Common {
+  root: string;
+  json?: boolean;
+  plan?: string;
+  tsconfig?: string;
+}
+
+const program = new Command("spanwise")
+  .description("The right spans, automatically.")
+  .version(version)
+  .showHelpAfterError("(run with --help for usage)");
+
+const command = (name: string, description: string): Command =>
+  program
+    .command(name)
+    .description(description)
+    .option("--root <dir>", "project root", process.cwd())
+    .option("--tsconfig <file>", "tsconfig to load, relative to the root")
+    .option("--json", "print machine-readable output");
+
+function context(o: Common): { root: string; config: Config; planFile: string } {
+  const root = fs.realpathSync(path.resolve(o.root));
+  const config = loadConfig(root);
+  if (o.tsconfig) config.tsconfig = o.tsconfig;
+  return { root, config, planFile: path.resolve(root, o.plan ?? config.plan) };
+}
+
+const out = (o: Common, data: unknown, text: () => string): void => console.log(o.json ? JSON.stringify(data, null, 2) : text());
+const note = (text: string): void => console.error(text);
+
+const needPlan = (file: string): Plan => {
+  const plan = readPlan(file);
+  if (!plan) throw new SpanwiseError(`${path.basename(file)} not found. Run \`spanwise plan\` first.`);
+  return plan;
+};
+
+/** Asks on a terminal. Elsewhere the caller has to pass the flag. */
+async function confirm(question: string, flag: string): Promise<boolean> {
+  if (!process.stdin.isTTY) throw new SpanwiseError(`${question}\nNot a terminal, so nothing was done. Pass ${flag} to go ahead.`);
+  const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+  const answer = await rl.question(`${question} [y/N] `);
+  rl.close();
+  return /^y(es)?$/i.test(answer.trim());
+}
+
+command("analyze", "find functions and how they call each other")
+  .option("--no-cache", "ignore the cached analysis")
+  .option("--all", "list every function")
+  .action((o: Common & { cache: boolean; all?: boolean }) => {
+    const { root, config } = context(o);
+    const { analysis, cached } = analyze(root, config, { cache: o.cache });
+    out(o, analysis, () => print.analysis(analysis, { cached, all: !!o.all }));
+  });
+
+command("plan", "choose the functions that deserve a span")
+  .option("--plan <file>", "plan file to write")
+  .addOption(new Option("--provider <name>", "who decides").choices(["anthropic", "claude-cli", "static"]))
+  .option("--model <id>", "model to use")
+  .option("--dry-run", "show exactly what would be sent to the LLM, and stop")
+  .option("-y, --yes", "send code to the LLM without asking")
+  .option("--answers <file>", "take the decisions from a JSON file instead of calling an LLM (see --dry-run --json)")
+  .option("--refresh", "ignore cached answers")
+  .option("--force", "overwrite a plan that was edited by hand")
+  .action(async (o: Common & { provider?: Config["llm"]["provider"]; model?: string; dryRun?: boolean; yes?: boolean; answers?: string; refresh?: boolean; force?: boolean }) => {
+    const { root, config, planFile } = context(o);
+    if (o.provider) config.llm.provider = o.provider;
+    if (o.model) config.llm.model = o.model;
+    const { analysis } = analyze(root, config);
+    const previous = readPlan(planFile);
+    const prep = preparePlan(analysis, config, previous);
+    if (o.dryRun) {
+      if (o.json) console.log(JSON.stringify({ system: SYSTEM, messages: prep.batches.map((b) => b.message), answerSchema: answerJsonSchema() }, null, 2));
+      else console.log([`# system\n${SYSTEM}`, ...prep.batches.map((b, i) => `# message ${i + 1} of ${prep.batches.length}\n${b.message}`)].join("\n\n"));
+      return;
+    }
+    if (previous && isEdited(previous) && !o.force)
+      throw new SpanwiseError(
+        `${path.basename(planFile)} was edited by hand. Regenerating would drop those edits, except entries with \`locked: true\`.\nPass --force to regenerate anyway.`,
+      );
+    const answers = o.answers === undefined ? undefined : readAnswers(path.resolve(o.answers));
+    const pending = answers ? 0 : o.refresh ? prep.batches.length : prep.batches.length - prep.cached;
+    if (pending && !o.yes && !config.llm.allowSendingCode) {
+      const where = config.llm.provider === "claude-cli" ? "Claude Code" : "the Anthropic API";
+      const question = `Send the source of up to ${prep.candidates.length} functions (${Math.ceil(prep.characters / 1000)}k characters, ${pending} request${pending > 1 ? "s" : ""}) from ${analysis.project.name} to ${where} (${config.llm.model})?\nValues that look like credentials are redacted. \`--dry-run\` shows the exact input.`;
+      if (!(await confirm(question, "--yes, or set llm.allowSendingCode,"))) return;
+    }
+    if (pending) note(`Asking ${config.llm.model} about ${prep.candidates.length} functions...`);
+    const plan = await createPlan(analysis, config, prep, {
+      ...(previous && { previous }),
+      ...(answers && { answers }),
+      refresh: !!o.refresh,
+      onProgress: (done, total) => total > 1 && note(`  ${done}/${total}`),
+    });
+    writePlan(planFile, plan);
+    out(o, plan, () => print.plan(plan, path.relative(process.cwd(), planFile)));
+  });
+
+const runCheck = (root: string, command: string): string | undefined => {
+  try {
+    execSync(command, { cwd: root, stdio: "pipe" });
+    return undefined;
+  } catch (e) {
+    const { stdout, stderr } = e as { stdout?: Buffer; stderr?: Buffer };
+    return `${stdout ?? ""}${stderr ?? ""}`.trim().slice(0, 4000) || (e as Error).message;
+  }
+};
+
+async function carryOut(o: Common & { yes?: boolean; dryRun?: boolean; whitespace?: boolean }, set: ChangeSet, config: Config, verb: string): Promise<void> {
+  const summary = { added: set.added, removed: set.removed, renamed: set.renamed, unchanged: set.unchanged.length, skipped: set.skipped, warnings: set.warnings, files: set.changes.map((c) => c.file) };
+  if (!set.changes.length) return out(o, { ...summary, applied: false }, () => print.changes(set, "Nothing to change."));
+  if (!o.json) console.log(`${formatDiff(set.changes, { whitespace: !!o.whitespace })}\n${print.changes(set)}`);
+  if (o.dryRun) return o.json ? console.log(JSON.stringify({ ...summary, applied: false, diff: formatDiff(set.changes, { whitespace: true }) }, null, 2)) : undefined;
+  if (!o.yes && !(await confirm(`${verb} ${set.changes.length} file${set.changes.length > 1 ? "s" : ""}?`, "--yes"))) return;
+
+  const check = config.apply.checkCommand;
+  if (check) {
+    const before = runCheck(set.root, check);
+    if (before) throw new SpanwiseError(`\`${check}\` already fails, so Spanwise could not tell whether its changes are safe. Nothing was written.\n${before}`);
+  }
+  writeChanges(set);
+  if (check) {
+    const after = runCheck(set.root, check);
+    if (after) {
+      revertChanges(set);
+      throw new SpanwiseError(`\`${check}\` fails with the changes, so they were undone.\n${after}`);
+    }
+  }
+  if (o.json) console.log(JSON.stringify({ ...summary, applied: true }, null, 2));
+  else console.log(`Done. ${set.changes.length} file${set.changes.length > 1 ? "s" : ""} changed.`);
+}
+
+command("apply", "make the source match the plan")
+  .option("--plan <file>", "plan file to read")
+  .option("-y, --yes", "write without asking")
+  .option("--dry-run", "show the diff and stop")
+  .option("--whitespace", "show lines that only change indentation")
+  .action(async (o: Common & { yes?: boolean; dryRun?: boolean; whitespace?: boolean }) => {
+    const { root, config, planFile } = context(o);
+    await carryOut(o, planChanges(root, config, needPlan(planFile)), config, "Change");
+  });
+
+command("diff", "show what Spanwise added to the source")
+  .option("--whitespace", "show lines that only change indentation")
+  .action((o: Common & { whitespace?: boolean }) => {
+    const { root, config } = context(o);
+    // What a rollback would remove, seen from the other side.
+    const applied = rollbackChanges(root, config);
+    const changes = applied.changes.map(({ file, before, after }) => ({ file, ...(after !== undefined && { before: after }), ...(before !== undefined && { after: before }) }));
+    const diff = formatDiff(changes, { whitespace: !!o.whitespace });
+    out(o, { files: changes.map((c) => c.file), functions: applied.removed, diff }, () =>
+      changes.length ? `${diff}\n${applied.removed.length} functions instrumented in ${changes.length} files.` : "Spanwise has not changed this project.",
+    );
+  });
+
+command("rollback", "remove Spanwise's spans from the source")
+  .argument("[functions...]", "names, ids or span names; everything when left out")
+  .option("-y, --yes", "write without asking")
+  .option("--dry-run", "show the diff and stop")
+  .option("--whitespace", "show lines that only change indentation")
+  .action(async (functions: string[], o: Common & { yes?: boolean; dryRun?: boolean; whitespace?: boolean }) => {
+    const { root, config } = context(o);
+    await carryOut(o, rollbackChanges(root, config, functions.length ? functions : undefined), { ...config, apply: {} }, "Restore");
+    if (functions.length && !o.json) note("The plan still lists these functions. Move them to `excluded`, or the next `spanwise apply` adds them again.");
+  });
+
+const positive = (v: string): number => {
+  const n = Number(v);
+  if (!(n > 0)) throw new InvalidArgumentError("must be a positive number");
+  return n;
+};
+
+command("verify", "run the application and check the spans it produces")
+  .option("--plan <file>", "plan file to read")
+  .option("--command <cmd>", "command that exercises the application (default: verify.command in the config)")
+  .option("--start <cmd>", "server to start first and stop afterwards")
+  .option("--ready <url>", "the server is ready once this URL answers")
+  .option("--timeout <seconds>", "limit for the whole run", positive)
+  .option("--no-run", "only check the source and the helper")
+  .option("--strict", "fail when a planned function was not exercised")
+  .option("--verbose", "print the output of the commands")
+  .action(async (o: Common & { command?: string; start?: string; ready?: string; timeout?: number; run: boolean; strict?: boolean; verbose?: boolean }) => {
+    const { root, config, planFile } = context(o);
+    const plan = needPlan(planFile);
+    const cmd = o.command ?? config.verify.command;
+    // A start command from the config belongs to the command from the config.
+    const start = o.start ?? (o.command ? undefined : config.verify.start);
+    const readyUrl = o.ready ?? (start ? config.verify.readyUrl : undefined);
+    if (o.run && !cmd)
+      throw new SpanwiseError("Spanwise needs a command that exercises the application, e.g. `spanwise verify --command \"npm run test:e2e\"`.\nSet verify.command in spanwise.config.json to make it permanent, or pass --no-run to skip this part.");
+    if (o.run && start && !readyUrl) throw new SpanwiseError("--start needs --ready <url> to know when the server is up.");
+    const { analysis } = analyze(root, config);
+    const report = await verify(root, config, analysis, plan, findHelper(root, config), {
+      ...(o.run && cmd && { command: cmd }),
+      ...(start && { start }),
+      ...(readyUrl && { readyUrl }),
+      timeoutSeconds: o.timeout ?? config.verify.timeoutSeconds,
+      verbose: !!o.verbose,
+    });
+    const missed = !!o.strict && !!report.run?.notObserved.length;
+    out(o, { ...report, ok: report.ok && !missed }, () => print.verification(report, missed));
+    if (!report.ok || missed) process.exitCode = 1;
+  });
+
+command("report", "summarize the state of the instrumentation")
+  .option("--plan <file>", "plan file to read")
+  .action((o: Common) => {
+    const { root, config, planFile } = context(o);
+    const { analysis } = analyze(root, config);
+    const report = buildReport(root, analysis, readPlan(planFile));
+    out(o, report, () => print.report(report));
+  });
+
+program.parseAsync().catch((e: unknown) => {
+  if (e instanceof SpanwiseError) console.error(`spanwise: ${e.message}`);
+  else console.error(e);
+  process.exitCode = 1;
+});
