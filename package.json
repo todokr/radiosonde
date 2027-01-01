@@ -1,5 +1,5 @@
 {
-  "name": "spanwise",
+  "name": "radiosonde",
   "version": "0.1.0",
   "private": true,
   "description": "The right spans, automatically. Picks the functions worth observing and instruments them with OpenTelemetry.",
@@ -9,7 +9,7 @@
     "node": ">=20.6.0"
   },
   "bin": {
-    "spanwise": "dist/cli/main.js"
+    "radiosonde": "dist/cli/main.js"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

@@ -28,7 +28,7 @@ export function projectApi(root: string): { api: Api; version: string } {
 }
 
 /**
- * Registers a recording tracer provider for both copies of the API: the project's and Spanwise's.
+ * Registers a recording tracer provider for both copies of the API: the project's and Radiosonde's.
  * They share one global, and the API only accepts a global registered by the same or a newer
  * version, so the newer copy has to register.
  */

@@ -24,7 +24,7 @@ export interface VerifyReport {
     observed: { function: string; spanName: string; count: number; errors: number; medianMs: number; maxPerTrace: number }[];
     notObserved: string[];
     traces: number;
-    /** Database and API calls recorded by other instrumentation, and those with no Spanwise span above them. */
+    /** Database and API calls recorded by other instrumentation, and those with no Radiosonde span above them. */
     clientSpans: { total: number; outside: number; top: { name: string; count: number }[] };
     spansPerTrace: { median: number; max: number };
     /** One example per distinct trace shape. */
@@ -34,7 +34,7 @@ export interface VerifyReport {
 
 export interface TraceNode {
   name: string;
-  spanwise: boolean;
+  radiosonde: boolean;
   ms?: number;
   error?: boolean;
   /** How many identical siblings this node stands for. */
@@ -57,20 +57,20 @@ export async function verify(root: string, config: Config, analysis: Analysis, p
   const planned = resolved.spans;
   const problems = [...resolved.problems];
   const live = planned.filter(({ fn, spanName }) => {
-    if (fn.instrumentation?.by === "spanwise") {
+    if (fn.instrumentation?.by === "radiosonde") {
       if (fn.instrumentation.spanName === spanName) return true;
       problems.push(`${fn.name} uses the span name "${fn.instrumentation.spanName}", the plan says "${spanName}"`);
     } else if (fn.unsupported) problems.push(`${fn.name} is planned but cannot be instrumented: ${fn.unsupported}`);
-    else problems.push(`${fn.name} is planned but not instrumented; run \`spanwise apply\``);
+    else problems.push(`${fn.name} is planned but not instrumented; run \`radiosonde apply\``);
     return false;
   });
   const plannedIds = new Set(planned.map((p) => p.fn.id));
   for (const f of analysis.functions)
-    if (f.instrumentation?.by === "spanwise" && !plannedIds.has(f.id)) problems.push(`${f.name} is instrumented but not in the plan`);
+    if (f.instrumentation?.by === "radiosonde" && !plannedIds.has(f.id)) problems.push(`${f.name} is instrumented but not in the plan`);
 
   const contract: Check[] = helper
     ? await checkContract(root, helper, config.runtime)
-    : [{ name: "load the helper", ok: false, detail: "spanwise-runtime was not found; run `spanwise apply`" }];
+    : [{ name: "load the helper", ok: false, detail: "radiosonde-runtime was not found; run `radiosonde apply`" }];
   const report: VerifyReport = {
     ok: false,
     at: new Date().toISOString(),
@@ -102,18 +102,18 @@ export function evaluate(command: string, spans: RecordedSpan[], live: ReturnTyp
   const warnings: string[] = [];
   const key = (s: { trace: string }, id: string): string => `${s.trace}/${id}`;
   const byId = new Map(spans.map((s) => [key(s, s.span), s]));
-  const ours = spans.filter((s) => s.scope === "spanwise");
+  const ours = spans.filter((s) => s.scope === "radiosonde");
   const planned = new Map<string, string[]>();
   for (const { fn, spanName } of live) planned.set(spanName, [...(planned.get(spanName) ?? []), fn.id]);
 
-  if (!ours.length) failures.push("no Spanwise span was recorded; the command may not reach the instrumented code, or runs it in a sandbox with its own globals (Jest)");
+  if (!ours.length) failures.push("no Radiosonde span was recorded; the command may not reach the instrumented code, or runs it in a sandbox with its own globals (Jest)");
   for (const name of new Set(ours.filter((s) => !planned.has(s.name)).map((s) => s.name))) failures.push(`unexpected span name "${name}"`);
   for (const [name, n] of tally(ours.filter((s) => !s.ended).map((s) => s.name))) failures.push(`"${name}" never ended (${n}×)`);
 
-  // Parent check: the nearest Spanwise ancestor must be able to reach the function in the call graph.
+  // Parent check: the nearest Radiosonde ancestor must be able to reach the function in the call graph.
   const ancestor = (s: RecordedSpan): RecordedSpan | undefined => {
     let p = s.parent && byId.get(key(s, s.parent));
-    while (p && p.scope !== "spanwise") p = p.parent && byId.get(key(p, p.parent));
+    while (p && p.scope !== "radiosonde") p = p.parent && byId.get(key(p, p.parent));
     return p || undefined;
   };
   const reach = reachability(analysis);
@@ -147,7 +147,7 @@ export function evaluate(command: string, spans: RecordedSpan[], live: ReturnTyp
     .filter((o) => o.count);
   for (const o of observed) if (o.maxPerTrace > NOISE_PER_TRACE) warnings.push(`"${o.spanName}" appears up to ${o.maxPerTrace}× in one trace; consider excluding it`);
 
-  const clients = spans.filter((s) => s.client && s.scope !== "spanwise");
+  const clients = spans.filter((s) => s.client && s.scope !== "radiosonde");
   const outside = clients.filter((s) => !ancestor(s));
   const top = [...tally(outside.map((s) => s.name))].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([name, count]) => ({ name, count }));
 
@@ -213,7 +213,7 @@ function exampleTraces(spans: RecordedSpan[], wanted: Set<string>): TraceNode[] 
         last.ms = (last.ms ?? 0) + (n.ms ?? 0);
       } else kids.push(n);
     }
-    return { name: s.name, spanwise: s.scope === "spanwise", ...(s.ms !== undefined && { ms: round(s.ms) }), ...(s.error && { error: true }), count: 1, children: kids };
+    return { name: s.name, radiosonde: s.scope === "radiosonde", ...(s.ms !== undefined && { ms: round(s.ms) }), ...(s.error && { error: true }), count: 1, children: kids };
   };
   const unique = new Map<string, TraceNode>();
   for (const r of roots) {

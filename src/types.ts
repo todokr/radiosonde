@@ -60,11 +60,11 @@ export interface FunctionInfo {
   unresolvedCalls: string[];
   /** Category suggested by naming and structure alone. */
   staticCategory: Category;
-  /** Hash of the tokens, ignoring formatting and any Spanwise wrapper. */
+  /** Hash of the tokens, ignoring formatting and any Radiosonde wrapper. */
   hash: string;
-  /** Set when Spanwise cannot wrap this function safely. */
+  /** Set when Radiosonde cannot wrap this function safely. */
   unsupported?: string;
-  instrumentation?: { by: "spanwise"; spanName: string } | { by: "manual" };
+  instrumentation?: { by: "radiosonde"; spanName: string } | { by: "manual" };
 }
 
 export interface Analysis {
@@ -108,6 +108,6 @@ export interface Plan {
 }
 
 /** An error whose message is meant for the user; the CLI prints it without a stack trace. */
-export class SpanwiseError extends Error {
-  override name = "SpanwiseError";
+export class RadiosondeError extends Error {
+  override name = "RadiosondeError";
 }

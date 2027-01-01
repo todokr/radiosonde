@@ -25,7 +25,7 @@ export interface RuntimeImport {
 
 const importCache = new WeakMap<ts.SourceFile, RuntimeImport | null>();
 
-/** Finds `import { traced, withSpan } from "./spanwise-runtime"` or its `require` form. */
+/** Finds `import { traced, withSpan } from "./radiosonde-runtime"` or its `require` form. */
 export function findRuntimeImport(sf: ts.SourceFile): RuntimeImport | undefined {
   let found = importCache.get(sf);
   if (found === undefined) importCache.set(sf, (found = searchRuntimeImport(sf) ?? null));
@@ -59,7 +59,7 @@ function searchRuntimeImport(sf: ts.SourceFile): RuntimeImport | undefined {
   return undefined;
 }
 
-/** The helper a call refers to, if it is one of Spanwise's. */
+/** The helper a call refers to, if it is one of Radiosonde's. */
 export const helperCalled = (n: ts.Node): Helper | undefined => {
   if (!ts.isCallExpression(n) || !ts.isIdentifier(n.expression)) return undefined;
   const { text } = n.expression;
@@ -123,7 +123,7 @@ export const prologueLength = (body: ts.Block): number => {
   return i === -1 ? body.statements.length : i;
 };
 
-/** Returns the Spanwise wrapper in or around a function. */
+/** Returns the Radiosonde wrapper in or around a function. */
 export function findWrapper(fn: FunctionNode): Wrapper | undefined {
   const p = fn.parent;
   if (p && helperCalled(p) === "traced") {
@@ -170,7 +170,7 @@ const leafTokens = (node: ts.Node, sf: ts.SourceFile, out: string[]): void => {
 };
 
 /**
- * Tokens with everything Spanwise added removed: wrappers, and the helper's import.
+ * Tokens with everything Radiosonde added removed: wrappers, and the helper's import.
  * Equal streams mean that instrumentation changed nothing else.
  */
 export function originalTokens(root: FunctionNode | ts.SourceFile, sf: ts.SourceFile): string[] {
@@ -227,7 +227,7 @@ export function originalTokens(root: FunctionNode | ts.SourceFile, sf: ts.Source
   return out.filter((t, i) => t !== ";" && !(t === "," && /^[)\]}]$/.test(out[i + 1] ?? "")));
 }
 
-/** Every function of a file in source order, without the arrows Spanwise inserted. */
+/** Every function of a file in source order, without the arrows Radiosonde inserted. */
 export function functionNodes(sf: ts.SourceFile): FunctionNode[] {
   const out: FunctionNode[] = [];
   const visit = (n: ts.Node): void => {

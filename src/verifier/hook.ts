@@ -1,4 +1,4 @@
-// Loaded with `node --import` into every process that `spanwise verify` starts.
+// Loaded with `node --import` into every process that `radiosonde verify` starts.
 // Writes each span to a file as it happens, so nothing is lost when a process is killed.
 import fs from "node:fs";
 import path from "node:path";
@@ -7,8 +7,8 @@ import { SpanKind } from "@opentelemetry/api";
 import type { ReadableSpan, Span, SpanProcessor } from "@opentelemetry/sdk-trace";
 import type { SpanRecord } from "./records.js";
 
-const out = process.env["SPANWISE_VERIFY_OUT"];
-const root = process.env["SPANWISE_VERIFY_ROOT"];
+const out = process.env["RADIOSONDE_VERIFY_OUT"];
+const root = process.env["RADIOSONDE_VERIFY_ROOT"];
 
 if (out && root) {
   const file = path.join(out, `${process.pid}-${threadId}.ndjson`);
@@ -38,6 +38,6 @@ if (out && root) {
     const { registerProvider } = await import("./tracing.js");
     registerProvider(root, processor);
   } catch (e) {
-    process.stderr.write(`spanwise verify: cannot record spans in this process: ${(e as Error).message}\n`);
+    process.stderr.write(`radiosonde verify: cannot record spans in this process: ${(e as Error).message}\n`);
   }
 }

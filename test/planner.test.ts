@@ -16,7 +16,7 @@ const fmt = (s: string) => s.trim();
 export function* gen() { yield 1; }
 `;
 const setup = (config = "{}") => {
-  const root = project({ "tsconfig.json": TSCONFIG, "src/a.ts": SOURCE, "spanwise.config.json": config });
+  const root = project({ "tsconfig.json": TSCONFIG, "src/a.ts": SOURCE, "radiosonde.config.json": config });
   return { root, config: loadConfig(root), analysis: analysisOf(root) };
 };
 const answer = (message: string, pick: (id: string) => boolean): { decisions: Decision[] } => ({
@@ -92,7 +92,7 @@ describe("plan", () => {
   it("drops spans that would repeat another one or stay empty", async () => {
     const root = project({
       "tsconfig.json": TSCONFIG,
-      "spanwise.config.json": '{"llm":{"provider":"static"}}',
+      "radiosonde.config.json": '{"llm":{"provider":"static"}}',
       "src/order.service.ts": `import { save, cached } from "./order.repository.js";
 export async function place(id: string) { await save(id); await cached(id); return cached(id); }
 export async function refresh(id: string, on: boolean) {
@@ -137,7 +137,7 @@ export async function flags() { const rows = await listFlags(); return rows.map(
   });
   it("rejects unknown keys in the config", () => {
     const { root } = setup();
-    write(root, "spanwise.config.json", '{"lmm":{}}');
+    write(root, "radiosonde.config.json", '{"lmm":{}}');
     expect(() => loadConfig(root)).toThrow(/lmm/);
   });
 });

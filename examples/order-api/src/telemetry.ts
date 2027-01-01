@@ -1,4 +1,4 @@
-// The application's own OpenTelemetry setup. Spanwise does not touch it.
+// The application's own OpenTelemetry setup. Radiosonde does not touch it.
 // Set OTEL_EXPORTER_OTLP_ENDPOINT to choose where traces go.
 import { ExpressInstrumentation } from "@opentelemetry/instrumentation-express";
 import { HttpInstrumentation } from "@opentelemetry/instrumentation-http";

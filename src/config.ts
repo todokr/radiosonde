@@ -1,7 +1,7 @@
 import path from "node:path";
 import { z } from "zod";
 import { readJson } from "./util.js";
-import { SpanwiseError } from "./types.js";
+import { RadiosondeError } from "./types.js";
 
 const ConfigSchema = z.strictObject({
   $schema: z.string().optional(),
@@ -10,7 +10,7 @@ const ConfigSchema = z.strictObject({
   /** Globs (relative to the root) that limit which files are analyzed. */
   include: z.array(z.string()).optional(),
   exclude: z.array(z.string()).default([]),
-  plan: z.string().default("spanwise.plan.yaml"),
+  plan: z.string().default("radiosonde.plan.yaml"),
   llm: z
     .strictObject({
       provider: z.enum(["anthropic", "claude-cli", "static"]).default("anthropic"),
@@ -26,9 +26,9 @@ const ConfigSchema = z.strictObject({
     .prefault({}),
   runtime: z
     .strictObject({
-      /** Where the generated helper is written. Default: `spanwise-runtime` in the source root. */
+      /** Where the generated helper is written. Default: `radiosonde-runtime` in the source root. */
       file: z.string().optional(),
-      /** How files import the helper, e.g. `~/spanwise-runtime`. Default: the style the project uses. */
+      /** How files import the helper, e.g. `~/radiosonde-runtime`. Default: the style the project uses. */
       importPath: z.string().optional(),
       /** Record exception messages and stacks on spans. They can contain argument values. */
       recordExceptionDetails: z.boolean().default(false),
@@ -61,16 +61,16 @@ const ConfigSchema = z.strictObject({
 });
 export type Config = z.infer<typeof ConfigSchema>;
 
-export const CONFIG_FILE = "spanwise.config.json";
+export const CONFIG_FILE = "radiosonde.config.json";
 
 export function loadConfig(root: string): Config {
   let raw: unknown;
   try {
     raw = readJson(path.join(root, CONFIG_FILE)) ?? {};
   } catch (e) {
-    throw new SpanwiseError(`${CONFIG_FILE} is not valid JSON: ${(e as Error).message}`);
+    throw new RadiosondeError(`${CONFIG_FILE} is not valid JSON: ${(e as Error).message}`);
   }
   const parsed = ConfigSchema.safeParse(raw);
-  if (!parsed.success) throw new SpanwiseError(`${CONFIG_FILE} is invalid:\n${z.prettifyError(parsed.error)}`);
+  if (!parsed.success) throw new RadiosondeError(`${CONFIG_FILE} is invalid:\n${z.prettifyError(parsed.error)}`);
   return parsed.data;
 }

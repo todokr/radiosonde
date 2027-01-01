@@ -60,12 +60,12 @@ async save(order: NewOrder): Promise<Order> {
 
 ## ヘルパーをプロジェクト側に置く理由
 
-`withSpan` と `traced` は `spanwise` パッケージから import せず、`spanwise-runtime.ts` としてプロジェクトに生成します。
-PRD では `npm install -D spanwise` で入れるため、本番で `npm ci --omit=dev` をすると `spanwise` は存在しません。
+`withSpan` と `traced` は `radiosonde` パッケージから import せず、`radiosonde-runtime.ts` としてプロジェクトに生成します。
+PRD では `npm install -D radiosonde` で入れるため、本番で `npm ci --omit=dev` をすると `radiosonde` は存在しません。
 生成したヘルパーが依存するのは `@opentelemetry/api` だけです。
 
 ## TypeScript のバージョン
 
 TypeScript 7 のパッケージには従来の Compiler API（`ts.createProgram` など）がありません。
-Spanwise は解析用に TypeScript 6 を自分の依存として持ちます。対象プロジェクトの TypeScript のバージョンは問いません。
+Radiosonde は解析用に TypeScript 6 を自分の依存として持ちます。対象プロジェクトの TypeScript のバージョンは問いません。
 対象側の `tsc` でも確かめたいときは、`apply.checkCommand` を設定します。

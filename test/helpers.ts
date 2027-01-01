@@ -67,5 +67,5 @@ export function rollback(root: string, only?: string[]) {
 export const read = (root: string, file: string): string => fs.readFileSync(path.join(root, file), "utf8");
 export const write = (root: string, file: string, text: string): void => fs.writeFileSync(path.join(root, file), text);
 
-export const spanwise = (root: string, ...args: string[]) => spawnSync(process.execPath, [cli, ...args, "--root", root], { encoding: "utf8", input: "" });
+export const radiosonde = (root: string, ...args: string[]) => spawnSync(process.execPath, [cli, ...args, "--root", root], { encoding: "utf8", input: "" });
 export const node = (root: string, ...args: string[]): string => execFileSync(process.execPath, args, { cwd: root, encoding: "utf8" });

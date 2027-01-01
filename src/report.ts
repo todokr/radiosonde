@@ -41,7 +41,7 @@ export function buildReport(root: string, analysis: Analysis, plan: Plan | undef
     project: analysis.project.name,
     functions: own.length,
     instrumented: own.flatMap((f) =>
-      f.instrumentation?.by === "spanwise"
+      f.instrumentation?.by === "radiosonde"
         ? [{ function: f.id, spanName: f.instrumentation.spanName, ...(details.has(f.id) && { category: details.get(f.id)!.category, reason: details.get(f.id)!.reason }) }]
         : [],
     ),
@@ -51,7 +51,7 @@ export function buildReport(root: string, analysis: Analysis, plan: Plan | undef
     drift: {
       unplanned: plan ? own.filter((f) => !f.unsupported && f.instrumentation?.by !== "manual" && !planned.has(f.id) && !resolved.excluded.has(f.id)).map((f) => f.id) : [],
       missing: resolved.spans.filter((s) => !s.fn.instrumentation).map((s) => s.fn.id),
-      extra: own.filter((f) => f.instrumentation?.by === "spanwise" && !planned.has(f.id)).map((f) => f.id),
+      extra: own.filter((f) => f.instrumentation?.by === "radiosonde" && !planned.has(f.id)).map((f) => f.id),
       stale: resolved.problems,
     },
     ...(last && { lastVerify: { ok: last.ok, at: last.at, observed: last.run?.observed.length ?? 0, notObserved: last.run?.notObserved ?? [] } }),

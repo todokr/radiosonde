@@ -35,14 +35,14 @@ export function analysis(a: Analysis, o: { cached: boolean; all: boolean }): str
     for (const f of un) why.set(f.unsupported!, (why.get(f.unsupported!) ?? 0) + 1);
     lines.push(bold(`cannot be instrumented (${un.length})`), ...[...why].map(([r, n]) => `  ${n} × ${r}`));
   }
-  lines.push("", "Categories are a guess from names and structure. Next: spanwise plan");
+  lines.push("", "Categories are a guess from names and structure. Next: radiosonde plan");
   return lines.join("\n");
 }
 
 export function plan(p: Plan, file: string): string {
   const entry = (mark: string, e: { function: string; name?: string; reason: string }): string => `  ${mark} ${e.function}${e.name && e.name !== e.function ? dim(` as "${e.name}"`) : ""}\n    ${dim(e.reason)}`;
   return [
-    bold("Spanwise Instrumentation Plan"),
+    bold("Radiosonde Instrumentation Plan"),
     "",
     "Recommended spans:",
     "",
@@ -56,7 +56,7 @@ export function plan(p: Plan, file: string): string {
     `  ${s(p.spans.length, "function")} selected`,
     `  ${s(p.excluded.length, "function")} excluded`,
     "",
-    `Written to ${file}. Review it, then run: spanwise apply`,
+    `Written to ${file}. Review it, then run: radiosonde apply`,
   ].join("\n");
 }
 
@@ -71,7 +71,7 @@ export function changes(c: ChangeSet, headline?: string): string {
 }
 
 const tree = (n: TraceNode, prefix = "", last = true, root = true): string[] => {
-  const label = `${n.spanwise ? paint("cyan", n.name) : dim(n.name)}${n.count > 1 ? ` ×${n.count}` : ""}${n.ms === undefined ? "" : dim(` ${n.ms}ms`)}${n.error ? paint("red", " ERROR") : ""}`;
+  const label = `${n.radiosonde ? paint("cyan", n.name) : dim(n.name)}${n.count > 1 ? ` ×${n.count}` : ""}${n.ms === undefined ? "" : dim(` ${n.ms}ms`)}${n.error ? paint("red", " ERROR") : ""}`;
   return [
     `${prefix}${root ? "" : last ? "└─ " : "├─ "}${label}`,
     ...n.children.flatMap((c, i) => tree(c, prefix + (root ? "" : last ? "   " : "│  "), i === n.children.length - 1, false)),
@@ -90,7 +90,7 @@ export function verification(r: VerifyReport, strictMiss: boolean): string {
       ...list(run.warnings.map((w) => `  ! ${w}`)),
       ...(run.clientSpans.total
         ? [
-            `  ${run.clientSpans.outside ? "!" : ok(true)} ${run.clientSpans.outside} of ${s(run.clientSpans.total, "database or API span")} (${Math.round((run.clientSpans.outside / run.clientSpans.total) * 100)}%) had no Spanwise span above them`,
+            `  ${run.clientSpans.outside ? "!" : ok(true)} ${run.clientSpans.outside} of ${s(run.clientSpans.total, "database or API span")} (${Math.round((run.clientSpans.outside / run.clientSpans.total) * 100)}%) had no Radiosonde span above them`,
             ...run.clientSpans.top.map((t) => `      ${t.name}  ${t.count}×`),
           ]
         : ["  ! No database or API span was recorded, so their coverage is unknown. The application may not load such instrumentation here, or gives it its own tracer provider"]),
@@ -105,19 +105,19 @@ export function verification(r: VerifyReport, strictMiss: boolean): string {
 }
 
 export function report(r: InstrumentationReport): string {
-  const lines = [bold(`${r.project}: ${r.instrumented.length} of ${r.functions} functions have a Spanwise span`), ""];
+  const lines = [bold(`${r.project}: ${r.instrumented.length} of ${r.functions} functions have a Radiosonde span`), ""];
   for (const c of CATEGORIES) if (r.byCategory[c].functions) lines.push(`  ${c.padEnd(21)} ${r.byCategory[c].instrumented}/${r.byCategory[c].functions}`);
   if (r.instrumented.length) lines.push("", bold("Spans"), ...r.instrumented.map((i) => `  ${i.spanName}${i.reason ? dim(`  ${i.reason}`) : ""}`));
   if (r.manual.length) lines.push("", `${s(r.manual.length, "function")} with hand-written spans`);
   if (r.unsupported.length) lines.push("", `${s(r.unsupported.length, "function")} that cannot be instrumented`);
   const { drift } = r;
   for (const [label, items] of [
-    ["New since the plan (run spanwise plan)", drift.unplanned],
-    ["Planned but not applied (run spanwise apply)", drift.missing],
+    ["New since the plan (run radiosonde plan)", drift.unplanned],
+    ["Planned but not applied (run radiosonde apply)", drift.missing],
     ["Applied but not planned", drift.extra],
     ["Plan entries without a function", drift.stale],
   ] as const)
     if (items.length) lines.push("", bold(label), ...list(items.map((i) => `  ${i}`)));
-  lines.push("", r.lastVerify ? `Last verification: ${r.lastVerify.ok ? "passed" : "failed"} at ${r.lastVerify.at}, ${r.lastVerify.observed} functions observed${r.lastVerify.notObserved.length ? `, ${r.lastVerify.notObserved.length} not exercised` : ""}` : "Not verified yet (run spanwise verify)");
+  lines.push("", r.lastVerify ? `Last verification: ${r.lastVerify.ok ? "passed" : "failed"} at ${r.lastVerify.at}, ${r.lastVerify.observed} functions observed${r.lastVerify.notObserved.length ? `, ${r.lastVerify.notObserved.length} not exercised` : ""}` : "Not verified yet (run radiosonde verify)");
   return lines.join("\n");
 }

@@ -51,7 +51,7 @@ export interface AnalyzeResult {
   program?: ts.Program;
 }
 
-/** Cached analysis. Code that changed in format or in Spanwise's own wrappers alone stays cached. */
+/** Cached analysis. Code that changed in format or in Radiosonde's own wrappers alone stays cached. */
 export function analyze(root: string, config: Config, opts: { cache?: boolean; project?: ProjectFiles } = {}): AnalyzeResult {
   const project = opts.project ?? loadProject(root, config);
   const key = cacheKey(project);
@@ -99,8 +99,8 @@ function refresh(root: string, hit: CacheEntry): boolean | undefined {
       f.start = positionIn(sf, node.getStart(sf));
       f.end = positionIn(sf, node.end);
       const wrapper = findWrapper(node);
-      if (wrapper) f.instrumentation = { by: "spanwise", spanName: wrapper.spanName };
-      else if (f.instrumentation?.by === "spanwise") delete f.instrumentation;
+      if (wrapper) f.instrumentation = { by: "radiosonde", spanName: wrapper.spanName };
+      else if (f.instrumentation?.by === "radiosonde") delete f.instrumentation;
     }
   }
   return changed;
@@ -192,7 +192,7 @@ function unsupportedFile(sf: ts.SourceFile, file: string, project: ProjectFiles)
 // Function collection
 // ---------------------------------------------------------------------------
 
-/** Looks through parentheses, type assertions and Spanwise's own `traced(...)`. */
+/** Looks through parentheses, type assertions and Radiosonde's own `traced(...)`. */
 const skipOuter = (n: ts.Expression): ts.Expression => {
   for (;;) {
     if (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n) || ts.isTypeAssertionExpression(n)) n = n.expression;
@@ -284,7 +284,7 @@ function collectFunctions(sf: ts.SourceFile, file: string, checker: ts.TypeCheck
         staticCategory: "utility",
         hash: sha(originalTokens(node, sf).join(" ")),
         ...(unsupported && { unsupported }),
-        ...(wrapper ? { instrumentation: { by: "spanwise" as const, spanName: wrapper.spanName } } : manual ? { instrumentation: { by: "manual" as const } } : {}),
+        ...(wrapper ? { instrumentation: { by: "radiosonde" as const, spanName: wrapper.spanName } } : manual ? { instrumentation: { by: "manual" as const } } : {}),
       },
     });
   };

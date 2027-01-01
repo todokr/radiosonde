@@ -23,13 +23,13 @@ export interface RunResult {
 
 /** Runs the application with a recorder loaded into every Node.js process it starts. */
 export async function runAndRecord(o: RunOptions): Promise<RunResult> {
-  const out = fs.mkdtempSync(path.join(os.tmpdir(), "spanwise-"));
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), "radiosonde-"));
   const log = fs.openSync(o.logFile, "w");
   const env = {
     ...process.env,
     NODE_OPTIONS: [`--import=${new URL("./hook.js", import.meta.url).href}`, process.env["NODE_OPTIONS"]].filter(Boolean).join(" "),
-    SPANWISE_VERIFY_OUT: out,
-    SPANWISE_VERIFY_ROOT: o.root,
+    RADIOSONDE_VERIFY_OUT: out,
+    RADIOSONDE_VERIFY_ROOT: o.root,
   };
   const children: ChildProcess[] = [];
   const launch = (command: string): { child: ChildProcess; exit: Promise<number | null> } => {
