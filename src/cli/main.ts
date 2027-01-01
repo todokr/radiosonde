@@ -6,6 +6,7 @@ import { execSync } from "node:child_process";
 import { Command, InvalidArgumentError, Option } from "commander";
 import { analyze } from "../analyzer/index.js";
 import { findHelper } from "../analyzer/project.js";
+import { accept, check, writeAccepted } from "../check.js";
 import { loadConfig, type Config } from "../config.js";
 import { createPlan, preparePlan } from "../planner/index.js";
 import { answerJsonSchema, SYSTEM } from "../planner/prompt.js";
@@ -13,7 +14,7 @@ import { readAnswers } from "../planner/providers.js";
 import { isEdited, readPlan, writePlan } from "../plan.js";
 import { buildReport } from "../report.js";
 import { formatDiff, planChanges, revertChanges, rollbackChanges, saveOriginals, writeChanges, type ChangeSet } from "../transformer/index.js";
-import { RadiosondeError, type Plan } from "../types.js";
+import { FINDINGS, RadiosondeError, type Plan } from "../types.js";
 import { verify } from "../verifier/index.js";
 import * as print from "./print.js";
 
@@ -261,6 +262,35 @@ command("report", "summarize the state of the instrumentation")
     const { analysis } = analyze(root, config);
     const report = buildReport(root, analysis, readPlan(planFile));
     out(o, report, () => print.report(report));
+  });
+
+command("check", "find what the plan misses in the current code")
+  .option("--plan <file>", "plan file to read")
+  .option("--strict", "exit with 1 on any finding (default: check.failOn in the config)")
+  .action((o: Common & { strict?: boolean }) => {
+    const { root, config, planFile } = context(o);
+    const plan = needPlan(planFile);
+    const report = check(analyze(root, config).analysis, plan, o.strict ? FINDINGS : config.check.failOn);
+    out(o, report, () => print.check(report));
+    if (!report.ok) process.exitCode = 1;
+  });
+
+command("accept", "settle what `check` found without adding a span, by updating the plan")
+  .argument("[functions...]", "names, ids or span names; everything when left out")
+  .option("--plan <file>", "plan file to update")
+  .option("-y, --yes", "write without asking")
+  .option("--dry-run", "show what would change and stop")
+  .action(async (functions: string[], o: Common & { yes?: boolean; dryRun?: boolean }) => {
+    const { root, config, planFile } = context(o);
+    needPlan(planFile);
+    const { text, ...result } = accept(planFile, analyze(root, config).analysis, functions);
+    const write = text !== undefined && !o.dryRun;
+    if (!o.json) console.log(print.accepted(result));
+    if (write) {
+      if (!o.yes && !(await confirm(`Update ${path.basename(planFile)}?`, "--yes"))) return;
+      writeAccepted(planFile, text);
+    }
+    if (o.json) console.log(JSON.stringify({ ...result, applied: write }, null, 2));
   });
 
 program.parseAsync().catch((e: unknown) => {

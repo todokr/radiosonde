@@ -25,6 +25,8 @@ npx radiosonde analyze                # 関数と呼び出し関係を調べる
 npx radiosonde plan                   # Span を付ける関数を LLM が選ぶ → radiosonde.plan.yaml
 npx radiosonde apply                  # Diff を見せて、確認してから書き換える
 npx radiosonde verify --command "npm run test:e2e"
+npx radiosonde check                  # コードが変わって生じた観測の抜けを探す
+npx radiosonde accept                 # check の指摘を、Span を増やさずに片付ける
 npx radiosonde report                 # 計装の状況と、計画からのずれ
 npx radiosonde rollback               # 元に戻す
 ```
@@ -61,6 +63,33 @@ npx radiosonde verify --start "npm start" --ready http://localhost:3000/health -
 
 Jest はテストごとに独立したグローバルを使うため、Jest の中で動くコードの Span は記録できません。
 
+### check: 観測の抜けを探す
+
+今のコードと、コミットしてある計画を比べます。静的解析だけで判定するので、LLM は使わず、コードも送りません。同じコードと計画なら結果は毎回同じで、ソースも計画も書き換えません。
+
+| 種類 | 知らせるもの |
+|---|---|
+| `new` | 計画にない、Span を付ける価値がありそうな関数。`--provider static` と同じ規則で選び、計装済みの関数と同じ時間を測るだけのものは除く |
+| `changed` | 計画で選んだときから大きく変わった計装対象の関数。DB や API を新しく使い始めた、トークン数か複雑度が 2 倍以上または半分以下になった、呼び出す関数の過半が入れ替わった、のどれか |
+| `lost` | 改名、移動、削除で関数を失った `spans` の項目。移動先が分かれば示す |
+
+```
+! New functions that may deserve a span (1)
+  OrderRepository.cancel  src/order.repository.ts:27
+    Boundary to pg
+```
+
+どれも目安なので、既定では見つかっても終了コードは 0 です。CI を失敗させるには、`--strict` を付けるか、設定の `check.failOn` に種類を並べます。
+
+```yaml
+- run: npm ci          # 型情報がないと、呼び出し関係を正しく調べられない
+- run: npx radiosonde check
+```
+
+Span を付けるなら、計画の `spans` に足すか、`plan` をやり直してから `apply` します。付けないなら `radiosonde accept <関数名>` を使います。`new` は `excluded` に入れ、`changed` は今のコードを新しい基準にし、`lost` は移動先に付け替えるか項目を消します。関数名を省くと全部が対象です。計画に書いたコメントは残ります。
+
+`changed` の基準は、計画の `baseline` にあります。`check` より前に作った計画や手で足した項目には `baseline` がないので、一度 `radiosonde accept` を実行してください。
+
 ## 設定
 
 `radiosonde.config.json`（任意）:
@@ -87,6 +116,9 @@ Jest はテストごとに独立したグローバルを使うため、Jest の�
     "wrap": "auto",                  // "body" なら、どの関数も本体を包む
     "formatCommand": "npx prettier --write", // 変更したファイル名を後ろに付けて実行する
     "checkCommand": "npx tsc --noEmit"
+  },
+  "check": {
+    "failOn": []                     // 例: ["lost"]。見つかったら check を失敗させる種類（new / changed / lost）
   },
   "verify": {
     "start": "npm start",
@@ -138,6 +170,7 @@ npm run typecheck
 
 - `src/analyzer`: TypeScript Compiler API による関数の抽出と Call Graph
 - `src/planner`: LLM への入力、回答の検証、計画の組み立て
+- `src/check.ts`: 計画と今のコードの比較
 - `src/transformer`: 計装の追加と削除、生成するヘルパー
 - `src/verifier`: ヘルパーの検査と、アプリケーション実行時の Span の記録
 

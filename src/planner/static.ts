@@ -3,8 +3,11 @@ import type { Analysis, FunctionInfo } from "../types.js";
 import { recursiveFunctions } from "./input.js";
 import type { Decision } from "./prompt.js";
 
-/** Plans from structure and names alone. Coarser than the LLM, but free, offline and deterministic. */
-export function staticDecisions(analysis: Analysis, functions: FunctionInfo[]): Decision[] {
+/**
+ * Plans from structure and names alone. Coarser than the LLM, but free, offline and deterministic.
+ * `planned` holds functions outside `functions` that already have a span.
+ */
+export function staticDecisions(analysis: Analysis, functions: FunctionInfo[], planned: ReadonlySet<string> = new Set()): Decision[] {
   const byId = new Map(analysis.functions.map((f) => [f.id, f]));
   const chosen = new Map<string, Decision>();
   /** The one function that does all the work of `f`. */
@@ -39,7 +42,7 @@ export function staticDecisions(analysis: Analysis, functions: FunctionInfo[]): 
     chosen.set(f.id, { id: f.id, category: f.staticCategory, instrument, reason });
   }
   // Judge by the first round of decisions, so that the order of the functions does not matter.
-  const spans = new Set([...chosen.values()].filter((d) => d.instrument).map((d) => d.id));
+  const spans = new Set([...planned, ...[...chosen.values()].filter((d) => d.instrument).map((d) => d.id)]);
   for (const f of functions) {
     const d = chosen.get(f.id)!;
     if (!d.instrument) continue;
@@ -49,6 +52,11 @@ export function staticDecisions(analysis: Analysis, functions: FunctionInfo[]): 
     const target = delegates(f);
     if (has(target)) {
       drop(`Only delegates to ${target.name}`);
+      continue;
+    }
+    const caller = f.calledBy.length === 1 && planned.has(f.calledBy[0]!.from) ? byId.get(f.calledBy[0]!.from) : undefined;
+    if (caller && delegates(caller) === f) {
+      drop(`Covered by ${caller.name}, which only delegates to it`);
       continue;
     }
     // Most calls would leave an empty span, while the function that does the work has its own.

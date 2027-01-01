@@ -2,9 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import YAML from "yaml";
 import { z } from "zod";
-import { CATEGORIES, RadiosondeError, type Analysis, type FunctionInfo, type Plan } from "./types.js";
+import { CATEGORIES, RadiosondeError, type Analysis, type Baseline, type FunctionInfo, type Plan, type PlanExclusion, type PlanSpan } from "./types.js";
 import { sha, writeAtomic } from "./util.js";
 
+const BaselineSchema = z.strictObject({ tokens: z.number(), complexity: z.number(), calls: z.array(z.string()).default([]), externals: z.array(z.string()).default([]) });
 const Item = z.strictObject({
   function: z.string(),
   file: z.string().optional(),
@@ -12,6 +13,7 @@ const Item = z.strictObject({
   category: z.enum(CATEGORIES).default("business_operation"),
   reason: z.string().default(""),
   locked: z.boolean().optional(),
+  baseline: BaselineSchema.optional(),
 });
 const PlanSchema = z.strictObject({
   version: z.literal(1),
@@ -22,6 +24,15 @@ const PlanSchema = z.strictObject({
   excluded: z.array(Item).default([]),
 });
 
+/** Calls through interfaces are left out: they change when someone adds an implementation elsewhere. */
+export const baselineOf = (f: FunctionInfo): Baseline => ({
+  tokens: f.tokens,
+  complexity: f.complexity,
+  calls: [...new Set(f.calls.filter((c) => c.confidence !== "inferred").map((c) => c.to.slice(c.to.indexOf("#") + 1)))].sort(),
+  externals: [...f.externals].sort(),
+});
+
+/** Baselines are left out, because recording one is not a change of the decision. */
 export const planHash = (p: Pick<Plan, "spans" | "excluded">): string =>
   sha(JSON.stringify([p.spans, p.excluded].map((l) => l.map((i) => [i.function, i.file, "name" in i ? i.name : "", i.category, i.reason, !!i.locked]))));
 
@@ -38,12 +49,20 @@ export function readPlan(file: string): Plan | undefined {
   return r.data as Plan;
 }
 
+/** Keeps each baseline on one line, out of the way of what people read and edit. */
+export function printPlan(doc: YAML.Document): string {
+  YAML.visit(doc, {
+    Pair(_, p) {
+      if (String(p.key) === "baseline" && YAML.isMap(p.value)) p.value.flow = true;
+    },
+  });
+  return doc.toString({ lineWidth: 0 });
+}
+
 export function writePlan(file: string, plan: Plan): void {
   const clean = <T extends object>(o: T): T => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
-  const body = YAML.stringify(
-    { version: 1, generator: clean(plan.generator), spans: plan.spans.map(clean), excluded: plan.excluded.map(clean) },
-    { lineWidth: 0 },
-  );
+  const doc = new YAML.Document({ version: 1, generator: clean(plan.generator), spans: plan.spans.map(clean), excluded: plan.excluded.map(clean) });
+  const body = printPlan(doc);
   writeAtomic(
     file,
     `# Radiosonde instrumentation plan. Review it, edit it, commit it, then run \`radiosonde apply\`.
@@ -57,38 +76,51 @@ ${body}`,
 export const isEdited = (plan: Plan): boolean => plan.generator.output !== planHash(plan);
 
 export interface ResolvedPlan {
-  spans: { fn: FunctionInfo; spanName: string; reason: string }[];
+  spans: { fn: FunctionInfo; spanName: string; reason: string; index: number }[];
   excluded: Set<string>;
   /** Entries that match no function any more, or more than one. */
+  lost: LostEntry[];
+  /** The same as text, and contradictions in the plan. */
   problems: string[];
+}
+
+export interface LostEntry {
+  list: "spans" | "excluded";
+  /** Position in the list. */
+  index: number;
+  entry: PlanSpan | PlanExclusion;
+  /** How many functions match. Never 1. */
+  matches: number;
 }
 
 /** Matches plan entries to functions. `file` may be left out when the name is unique. */
 export function resolvePlan(plan: Plan, analysis: Analysis): ResolvedPlan {
   const problems: string[] = [];
-  const find = (e: { function: string; file?: string }): FunctionInfo | undefined => {
+  const lost: LostEntry[] = [];
+  const find = (e: PlanSpan | PlanExclusion, list: LostEntry["list"], index: number): FunctionInfo | undefined => {
     const m = analysis.functions.filter((f) => f.name === e.function && (!e.file || f.file === e.file));
     if (m.length === 1) return m[0];
+    lost.push({ list, index, entry: e, matches: m.length });
     problems.push(
       m.length ? `${e.function} matches ${m.length} functions; add \`file\` to the plan entry` : `${e.file ? `${e.file}: ` : ""}${e.function} no longer exists`,
     );
     return undefined;
   };
   const spans = new Map<string, ResolvedPlan["spans"][number]>();
-  for (const s of plan.spans) {
-    const fn = find(s);
+  for (const [index, s] of plan.spans.entries()) {
+    const fn = find(s, "spans", index);
     if (!fn) continue;
     if (spans.has(fn.id)) problems.push(`${s.function} is listed twice`);
-    spans.set(fn.id, { fn, spanName: s.name ?? s.function, reason: s.reason });
+    spans.set(fn.id, { fn, spanName: s.name ?? s.function, reason: s.reason, index });
   }
   const excluded = new Set<string>();
-  for (const e of plan.excluded) {
-    const fn = find(e);
+  for (const [index, e] of plan.excluded.entries()) {
+    const fn = find(e, "excluded", index);
     if (!fn) continue;
     if (spans.has(fn.id)) problems.push(`${e.function} is in both \`spans\` and \`excluded\``);
     excluded.add(fn.id);
   }
-  return { spans: [...spans.values()], excluded, problems };
+  return { spans: [...spans.values()], excluded, lost, problems };
 }
 
 /** Directories and file names that say what kind of file it is, not what it is about. */

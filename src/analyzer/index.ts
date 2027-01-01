@@ -10,7 +10,7 @@ import { isEsmFile, loadProject, RUNTIME_BASENAME, type ProjectFiles } from "./p
 import { findWrapper, functionNodes, helperCalled, isFunctionNode, originalBody, originalTokens, parse, type FunctionNode } from "./wrapper.js";
 
 /** Bump when the analysis output changes, to invalidate cached results. */
-const ANALYZER_VERSION = "5";
+const ANALYZER_VERSION = "6";
 
 const HTTP_VERBS = new Set(["get", "post", "put", "patch", "delete", "options", "head", "all"]);
 const FRAMEWORKS = ["express", "fastify", "koa", "hono", "@nestjs/core", "next", "react-router", "@remix-run/node", "graphql", "pg", "mysql2", "@prisma/client", "drizzle-orm", "knex", "typeorm", "mongoose", "redis", "ioredis"];
@@ -250,6 +250,7 @@ function collectFunctions(sf: ts.SourceFile, file: string, checker: ts.TypeCheck
     const end = positionIn(sf, node.end);
     const decorators = ts.canHaveDecorators(node) ? (ts.getDecorators(node) ?? []).map((d) => d.expression.getText(sf)) : [];
     const body = originalBody(node);
+    const tokens = originalTokens(node, sf);
     const manual = !wrapper && (decorators.some((d) => /^(Span|Traced?|WithSpan|OtelSpan|NewSpan)\b/i.test(d)) || hasManualSpan(node, body));
     out.push({
       node,
@@ -266,6 +267,7 @@ function collectFunctions(sf: ts.SourceFile, file: string, checker: ts.TypeCheck
         params: node.parameters.map((p) => ({ name: p.name.getText(sf), ...(p.type && { type: p.type.getText(sf) }) })),
         // The wrapper adds a line above and one below a multi-line body.
         lines: end.line - start.line + 1 - (wrapper?.form === "body" && wrapper.statement && wrapper.inner.body.getText(sf).includes("\n") ? 2 : 0),
+        tokens: tokens.length,
         complexity: complexity(body),
         returnsEarly: returnsEarly(body),
         awaits: awaits(body),
@@ -282,7 +284,7 @@ function collectFunctions(sf: ts.SourceFile, file: string, checker: ts.TypeCheck
         externals: [],
         unresolvedCalls: [],
         staticCategory: "utility",
-        hash: sha(originalTokens(node, sf).join(" ")),
+        hash: sha(tokens.join(" ")),
         ...(unsupported && { unsupported }),
         ...(wrapper ? { instrumentation: { by: "radiosonde" as const, spanName: wrapper.spanName } } : manual ? { instrumentation: { by: "manual" as const } } : {}),
       },
