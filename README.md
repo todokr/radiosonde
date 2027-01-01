@@ -1,4 +1,4 @@
-# Spanwise
+# Radiosonde
 
 The right spans, automatically.
 
@@ -15,18 +15,18 @@ POST /orders 74.64ms
 
 ## 使い方
 
-npm には未公開です。`spanwise` という名前は別のパッケージが使っているので、`npm install spanwise` はしないでください。
+npm には未公開なので、GitHub からインストールします。
 
 ```sh
-npm install -D github:todokr/spanwise
+npm install -D github:todokr/radiosonde
 npm install @opentelemetry/api        # 計装したコードが使う唯一の依存
 
-npx spanwise analyze                  # 関数と呼び出し関係を調べる
-npx spanwise plan                     # Span を付ける関数を LLM が選ぶ → spanwise.plan.yaml
-npx spanwise apply                    # Diff を見せて、確認してから書き換える
-npx spanwise verify --command "npm run test:e2e"
-npx spanwise report                   # 計装の状況と、計画からのずれ
-npx spanwise rollback                 # 元に戻す
+npx radiosonde analyze                # 関数と呼び出し関係を調べる
+npx radiosonde plan                   # Span を付ける関数を LLM が選ぶ → radiosonde.plan.yaml
+npx radiosonde apply                  # Diff を見せて、確認してから書き換える
+npx radiosonde verify --command "npm run test:e2e"
+npx radiosonde report                 # 計装の状況と、計画からのずれ
+npx radiosonde rollback               # 元に戻す
 ```
 
 Node.js 20.6 以上で動きます。どのコマンドも `--json` で機械可読な出力になります。端末以外から実行するときは `plan` と `apply` と `rollback` に `--yes` が必要です。
@@ -43,7 +43,7 @@ AI エージェントが自分で判断することもできます。`plan --dry
 
 LLM にコードを送る前に、送る量と送り先を示して確認します。`--dry-run` で送る内容をそのまま見られます。認証情報らしい値は伏せますが、検出は完全ではありません。同じ入力への回答はキャッシュされます。
 
-`spanwise.plan.yaml` は手で直してコミットするファイルです。`spans` と `excluded` の間で項目を移せば判断を変えられます。`locked: true` を付けた項目は再生成しても残ります。
+`radiosonde.plan.yaml` は手で直してコミットするファイルです。`spans` と `excluded` の間で項目を移せば判断を変えられます。`locked: true` を付けた項目は再生成しても残ります。
 
 Span 名の既定値は、メソッドなら `OrderService.placeOrder`、モジュールの関数なら `orders.repo.find` のようにファイルの場所を付けた形です。計装する関数を増やしても減らしても、ほかの関数の名前は変わりません。再生成でも、前の計画にある名前を引き継ぎます。名前を付け直したいときは、計画の `name` を直すか、計画を消してから `plan` を実行します。
 
@@ -51,19 +51,19 @@ Span 名の既定値は、メソッドなら `OrderService.placeOrder`、モジ�
 
 1. **ヘルパー**: プロジェクトに生成した `withSpan` を `InMemorySpanExporter` につなぎ、終了時刻、ERROR、例外の伝播、戻り値、親子関係、並行実行を確かめます。
 2. **ソース**: 計画した関数がすべて計装されているかを確かめます。
-3. **アプリケーション**: 渡したコマンドを実行し、出た Span の名前、終了、親子関係を確かめます。Trace の例、1 Trace に何度も出る Span、Spanwise の Span の外で起きた DB や API 呼び出しの割合も表示します。外部のサービスには送りません。
+3. **アプリケーション**: 渡したコマンドを実行し、出た Span の名前、終了、親子関係を確かめます。Trace の例、1 Trace に何度も出る Span、Radiosonde の Span の外で起きた DB や API 呼び出しの割合も表示します。外部のサービスには送りません。
 
 サーバーを起動して操作する場合は `--start` と `--ready` を使います。
 
 ```sh
-npx spanwise verify --start "npm start" --ready http://localhost:3000/health --command "npm run scenario"
+npx radiosonde verify --start "npm start" --ready http://localhost:3000/health --command "npm run scenario"
 ```
 
 Jest はテストごとに独立したグローバルを使うため、Jest の中で動くコードの Span は記録できません。
 
 ## 設定
 
-`spanwise.config.json`（任意）:
+`radiosonde.config.json`（任意）:
 
 ```jsonc
 {
@@ -79,8 +79,8 @@ Jest はテストごとに独立したグローバルを使うため、Jest の�
     "guidance": "決済と在庫の処理を重視する"
   },
   "runtime": {
-    "file": "src/spanwise-runtime.ts",  // ヘルパーの置き場所。既定はソースの一番上のディレクトリ
-    "importPath": "~/spanwise-runtime", // 既定ではプロジェクトの書き方に合わせる
+    "file": "src/radiosonde-runtime.ts",  // ヘルパーの置き場所。既定はソースの一番上のディレクトリ
+    "importPath": "~/radiosonde-runtime", // 既定ではプロジェクトの書き方に合わせる
     "recordExceptionDetails": false
   },
   "apply": {
@@ -97,7 +97,7 @@ Jest はテストごとに独立したグローバルを使うため、Jest の�
 }
 ```
 
-`apply` は書き込んだあとに `formatCommand`、`checkCommand` の順で実行し、どちらかが失敗したら変更を取り消します。`formatCommand` を使うと元のソースを `.spanwise/` に残し、`rollback` でそのまま戻します（適用後に編集したファイルは、包みだけを外して formatter をかけます）。`checkCommand` があると Spanwise 自身の型チェックを省くので、大きなプロジェクトでは設定したほうが速くなります。
+`apply` は書き込んだあとに `formatCommand`、`checkCommand` の順で実行し、どちらかが失敗したら変更を取り消します。`formatCommand` を使うと元のソースを `.radiosonde/` に残し、`rollback` でそのまま戻します（適用後に編集したファイルは、包みだけを外して formatter をかけます）。`checkCommand` があると Radiosonde 自身の型チェックを省くので、大きなプロジェクトでは設定したほうが速くなります。
 
 既定の `wrap: "auto"` は、関数の後ろに `export const` の行を足すことがあります。宣言の順序を検査する lint（`const` を関数より前に置かせる規則など）があるなら、`"body"` が合います。本体の字下げは変わりますが、宣言は動きません。計装済みのコードに反映するには、`rollback` してから `apply` します。
 
@@ -120,8 +120,8 @@ Jest はテストごとに独立したグローバルを使うため、Jest の�
 ```sh
 npm ci && npm run build               # リポジトリのルートで
 cd examples/order-api && npm ci && npm run db
-alias spanwise="node ../../dist/cli/main.js"
-spanwise apply && spanwise verify && spanwise rollback
+alias radiosonde="node ../../dist/cli/main.js"
+radiosonde apply && radiosonde verify && radiosonde rollback
 ```
 
 `npm run db` は Docker で PostgreSQL を起動します。手元の PostgreSQL を使うなら、`DATABASE_URL` で接続先を指定してください（既定は `postgres://postgres:postgres@localhost:5432/orders`）。

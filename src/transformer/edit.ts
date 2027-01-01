@@ -110,7 +110,7 @@ export function wrapFunctions(sf: ts.SourceFile, targets: WrapTarget[], opts: Wr
   const existing = findRuntimeImport(sf);
   const needed = HELPERS.filter((h) => existing?.locals[h] || targets.some((t) => (t.form === "body" ? "withSpan" : "traced") === h));
   const locals = Object.fromEntries(
-    needed.map((h) => [h, existing?.locals[h] ?? (new RegExp(`\\b${h}\\b`).test(text) ? `spanwise${h[0]!.toUpperCase()}${h.slice(1)}` : h)]),
+    needed.map((h) => [h, existing?.locals[h] ?? (new RegExp(`\\b${h}\\b`).test(text) ? `radiosonde${h[0]!.toUpperCase()}${h.slice(1)}` : h)]),
   ) as Record<Helper, string>;
 
   const freeName = (name: string): string => {

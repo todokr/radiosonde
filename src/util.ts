@@ -21,8 +21,8 @@ export const readJson = <T>(file: string): T | undefined => {
   return JSON.parse(text) as T;
 };
 
-/** Files under `.spanwise/` are local state (caches, backups, results) and never committed. */
-export const statePath = (root: string, ...p: string[]): string => path.join(root, ".spanwise", ...p);
+/** Files under `.radiosonde/` are local state (caches, backups, results) and never committed. */
+export const statePath = (root: string, ...p: string[]): string => path.join(root, ".radiosonde", ...p);
 
 export const writeState = (root: string, rel: string, content: string): void => {
   const file = statePath(root, rel);

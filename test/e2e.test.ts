@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { evaluate } from "../src/verifier/index.js";
-import { analysisOf, node, project, read, spanwise, TSCONFIG, write } from "./helpers.js";
+import { analysisOf, node, project, read, radiosonde, TSCONFIG, write } from "./helpers.js";
 
 const APP = {
   "tsconfig.json": TSCONFIG,
@@ -17,7 +17,7 @@ if ((await checkout("abc")) !== 3) throw new Error("wrong result");
 const e = await checkout("bad").catch((e: unknown) => e);
 if (!(e instanceof RangeError) || e.message !== "declined bad") throw new Error("wrong error");
 `,
-  "spanwise.config.json": '{"llm":{"provider":"static"}}',
+  "radiosonde.config.json": '{"llm":{"provider":"static"}}',
 };
 const RUN = `${process.execPath} ${path.resolve("node_modules/typescript/bin/tsc")} && ${process.execPath} dist/main.js`;
 
@@ -25,19 +25,19 @@ describe("command line", () => {
   it("goes from analysis to verified spans and back", () => {
     const root = project(APP);
     const original = read(root, "src/service.ts");
-    expect(spanwise(root, "analyze").stdout).toContain("checkout");
-    expect(spanwise(root, "plan").status).toBe(0);
-    expect(read(root, "spanwise.plan.yaml")).toContain("function: checkout");
+    expect(radiosonde(root, "analyze").stdout).toContain("checkout");
+    expect(radiosonde(root, "plan").status).toBe(0);
+    expect(read(root, "radiosonde.plan.yaml")).toContain("function: checkout");
 
-    const refused = spanwise(root, "apply");
+    const refused = radiosonde(root, "apply");
     expect([refused.status, refused.stderr]).toEqual([1, expect.stringContaining("--yes")]);
     expect(read(root, "src/service.ts")).toBe(original);
 
-    write(root, "spanwise.plan.yaml", "version: 1\nspans:\n  - function: checkout\n  - function: charge\n");
-    expect(JSON.parse(spanwise(root, "apply", "--yes", "--json").stdout)).toMatchObject({ applied: true, files: ["src/service.ts", "src/spanwise-runtime.ts"] });
-    expect(spanwise(root, "diff").stdout).toContain('export const checkout = traced("checkout", checkoutImpl);');
+    write(root, "radiosonde.plan.yaml", "version: 1\nspans:\n  - function: checkout\n  - function: charge\n");
+    expect(JSON.parse(radiosonde(root, "apply", "--yes", "--json").stdout)).toMatchObject({ applied: true, files: ["src/radiosonde-runtime.ts", "src/service.ts"] });
+    expect(radiosonde(root, "diff").stdout).toContain('export const checkout = traced("checkout", checkoutImpl);');
 
-    const v = spanwise(root, "verify", "--command", RUN, "--json");
+    const v = radiosonde(root, "verify", "--command", RUN, "--json");
     const report = JSON.parse(v.stdout);
     expect(report.run.failures).toEqual([]);
     expect(v.status).toBe(0);
@@ -45,58 +45,58 @@ describe("command line", () => {
     expect(report.run.observed).toMatchObject([{ spanName: "checkout", count: 2, errors: 1 }, { spanName: "charge", count: 2, errors: 1 }]);
     expect(report.run.examples).toContainEqual(expect.objectContaining({ name: "checkout", children: [expect.objectContaining({ name: "charge" })] }));
 
-    const r = JSON.parse(spanwise(root, "report", "--json").stdout);
+    const r = JSON.parse(radiosonde(root, "report", "--json").stdout);
     expect(r.instrumented).toHaveLength(2);
     expect(r.drift.unplanned).toEqual(["src/service.ts#fmt"]);
     expect(r.lastVerify.ok).toBe(true);
 
-    expect(spanwise(root, "plan").stderr).toMatch(/edited by hand/);
-    expect(spanwise(root, "rollback", "--yes").status).toBe(0);
+    expect(radiosonde(root, "plan").stderr).toMatch(/edited by hand/);
+    expect(radiosonde(root, "rollback", "--yes").status).toBe(0);
     expect(read(root, "src/service.ts")).toBe(original);
-    expect(spanwise(root, "verify", "--no-run").status).toBe(1);
+    expect(radiosonde(root, "verify", "--no-run").status).toBe(1);
   });
 
   it("fails verification when the command fails or reaches nothing", () => {
     const root = project(APP);
-    write(root, "spanwise.plan.yaml", "version: 1\nspans:\n  - function: checkout\n");
-    spanwise(root, "apply", "--yes");
-    const bad = spanwise(root, "verify", "--command", "exit 3");
+    write(root, "radiosonde.plan.yaml", "version: 1\nspans:\n  - function: checkout\n");
+    radiosonde(root, "apply", "--yes");
+    const bad = radiosonde(root, "verify", "--command", "exit 3");
     expect([bad.status, bad.stdout]).toEqual([1, expect.stringContaining("exited with code 3")]);
-    expect(bad.stdout).toContain("no Spanwise span was recorded");
+    expect(bad.stdout).toContain("no Radiosonde span was recorded");
   });
 
   it("undoes changes that break the project's own check", () => {
     const root = project(APP);
-    write(root, "spanwise.config.json", JSON.stringify({ apply: { checkCommand: `${process.execPath} -e "process.exit(require('fs').existsSync('src/spanwise-runtime.ts') ? 1 : 0)"` } }));
-    write(root, "spanwise.plan.yaml", "version: 1\nspans:\n  - function: checkout\n");
-    const r = spanwise(root, "apply", "--yes");
+    write(root, "radiosonde.config.json", JSON.stringify({ apply: { checkCommand: `${process.execPath} -e "process.exit(require('fs').existsSync('src/radiosonde-runtime.ts') ? 1 : 0)"` } }));
+    write(root, "radiosonde.plan.yaml", "version: 1\nspans:\n  - function: checkout\n");
+    const r = radiosonde(root, "apply", "--yes");
     expect([r.status, r.stderr]).toEqual([1, expect.stringContaining("undone")]);
     expect(read(root, "src/service.ts")).toBe(APP["src/service.ts"]);
-    expect(fs.existsSync(path.join(root, "src/spanwise-runtime.ts"))).toBe(false);
+    expect(fs.existsSync(path.join(root, "src/radiosonde-runtime.ts"))).toBe(false);
   });
 
   it("tries the other form of the wrapper when the project's check rejects the first", () => {
     const root = project(APP);
     write(root, "check.cjs", "process.exit(/checkoutImpl/.test(require('fs').readFileSync('src/service.ts', 'utf8')) ? 1 : 0)");
-    write(root, "spanwise.config.json", JSON.stringify({ apply: { checkCommand: `${process.execPath} check.cjs` } }));
-    write(root, "spanwise.plan.yaml", "version: 1\nspans:\n  - function: checkout\n");
-    const r = spanwise(root, "apply", "--yes");
+    write(root, "radiosonde.config.json", JSON.stringify({ apply: { checkCommand: `${process.execPath} check.cjs` } }));
+    write(root, "radiosonde.plan.yaml", "version: 1\nspans:\n  - function: checkout\n");
+    const r = radiosonde(root, "apply", "--yes");
     expect([r.status, r.stderr]).toEqual([0, ""]);
     expect(read(root, "src/service.ts")).toContain('return withSpan("checkout"');
   });
 
   it("formats only the files it changed, and undoes everything when the formatter fails", () => {
     const root = project({ ...APP, "src/it's.ts": "export const quoted = () => 1;\n" });
-    const config = (code: string) => write(root, "spanwise.config.json", JSON.stringify({ apply: { formatCommand: `${process.execPath} fmt.cjs`, checkCommand: "true" } })) ?? write(root, "fmt.cjs", code);
-    write(root, "spanwise.plan.yaml", "version: 1\nspans:\n  - function: checkout\n  - function: quoted\n");
+    const config = (code: string) => write(root, "radiosonde.config.json", JSON.stringify({ apply: { formatCommand: `${process.execPath} fmt.cjs`, checkCommand: "true" } })) ?? write(root, "fmt.cjs", code);
+    write(root, "radiosonde.plan.yaml", "version: 1\nspans:\n  - function: checkout\n  - function: quoted\n");
     config("process.exit(1)");
-    expect(spanwise(root, "apply", "--yes").stderr).toContain("undone");
+    expect(radiosonde(root, "apply", "--yes").stderr).toContain("undone");
     expect(read(root, "src/service.ts")).toBe(APP["src/service.ts"]);
     config("const fs = require('fs'); for (const f of process.argv.slice(2)) fs.appendFileSync(f, '// formatted\\n');");
-    expect(spanwise(root, "apply", "--yes").status).toBe(0);
-    expect(["src/service.ts", "src/it's.ts", "src/spanwise-runtime.ts", "src/main.ts"].map((f) => read(root, f).endsWith("// formatted\n"))).toEqual([true, true, true, false]);
+    expect(radiosonde(root, "apply", "--yes").status).toBe(0);
+    expect(["src/service.ts", "src/it's.ts", "src/radiosonde-runtime.ts", "src/main.ts"].map((f) => read(root, f).endsWith("// formatted\n"))).toEqual([true, true, true, false]);
     // The formatter's own changes go away with the spans.
-    expect(spanwise(root, "rollback", "--yes").status).toBe(0);
+    expect(radiosonde(root, "rollback", "--yes").status).toBe(0);
     expect(read(root, "src/service.ts")).toBe(APP["src/service.ts"]);
   });
 
@@ -106,11 +106,11 @@ describe("command line", () => {
         "package.json": JSON.stringify({ name: "js", type: esm ? "module" : "commonjs" }),
         "lib/work.js": `${esm ? "export " : ""}async function work(a) {\n  return a * 2;\n}\n${esm ? "" : "module.exports = { work };\n"}`,
         "main.js": `${esm ? 'import { work } from "./lib/work.js";' : 'const { work } = require("./lib/work");'}\nwork(2).then((v) => console.log(v));\n`,
-        "spanwise.plan.yaml": "version: 1\nspans:\n  - function: work\n",
+        "radiosonde.plan.yaml": "version: 1\nspans:\n  - function: work\n",
       });
-      expect(spanwise(root, "apply", "--yes").stderr).toBe("");
+      expect(radiosonde(root, "apply", "--yes").stderr).toBe("");
       expect(node(root, "main.js")).toBe("4\n");
-      const v = spanwise(root, "verify", "--command", `${process.execPath} main.js`);
+      const v = radiosonde(root, "verify", "--command", `${process.execPath} main.js`);
       expect(v.stdout).toContain("Verified.");
     }
   });
@@ -133,9 +133,9 @@ api.context.with(remote, () => work(1)).then(() => {
   console.log(s.name, s.spanContext().traceId, s.parentSpanContext.spanId);
 });
 `,
-      "spanwise.plan.yaml": "version: 1\nspans:\n  - function: work\n",
+      "radiosonde.plan.yaml": "version: 1\nspans:\n  - function: work\n",
     });
-    expect(spanwise(root, "apply", "--yes").status).toBe(0);
+    expect(radiosonde(root, "apply", "--yes").status).toBe(0);
     expect(node(root, "main.js")).toBe("work 0af7651916cd43dd8448eb211c80319c b7ad6b7169203331\n");
   });
 
@@ -146,10 +146,10 @@ api.context.with(remote, () => work(1)).then(() => {
     const root = project({
       "package.json": '{"name":"js","type":"commonjs"}',
       "server.js": `const handle = async (res) => {\n  res.end("ok");\n};\nrequire("http").createServer((q, s) => q.url === "/work" ? handle(s) : s.end()).listen(${port});\n`,
-      "spanwise.plan.yaml": "version: 1\nspans:\n  - function: handle\n",
+      "radiosonde.plan.yaml": "version: 1\nspans:\n  - function: handle\n",
     });
-    spanwise(root, "apply", "--yes");
-    const v = spanwise(root, "verify", "--start", `${process.execPath} server.js`, "--ready", `http://127.0.0.1:${port}`, "--command", `${process.execPath} -e "fetch('http://127.0.0.1:${port}/work')"`, "--json");
+    radiosonde(root, "apply", "--yes");
+    const v = radiosonde(root, "verify", "--start", `${process.execPath} server.js`, "--ready", `http://127.0.0.1:${port}`, "--command", `${process.execPath} -e "fetch('http://127.0.0.1:${port}/work')"`, "--json");
     expect(JSON.parse(v.stdout).run).toMatchObject({ failures: [], observed: [{ spanName: "handle", count: 1 }] });
     await expect(fetch(`http://127.0.0.1:${port}`)).rejects.toThrow();
   });
@@ -159,7 +159,7 @@ describe("evaluation of recorded spans", () => {
   const root = project({ "tsconfig.json": TSCONFIG, "src/a.ts": "export function a() { return b(); }\nfunction b() { return 1; }\nexport function c() { return 2; }\n" });
   const analysis = analysisOf(root);
   const live = ["a", "b", "c"].map((n) => ({ fn: analysis.functions.find((f) => f.name === n)!, spanName: n, reason: "" }));
-  const span = (id: string, name: string, parent?: string, over = {}) => ({ trace: "t", span: id, name, scope: "spanwise", ended: true, ms: 1, start: 1, ...(parent && { parent }), ...over });
+  const span = (id: string, name: string, parent?: string, over = {}) => ({ trace: "t", span: id, name, scope: "radiosonde", ended: true, ms: 1, start: 1, ...(parent && { parent }), ...over });
   it("flags spans that never end, unknown names, surprising parents and noise", () => {
     const r = evaluate(
       "x",

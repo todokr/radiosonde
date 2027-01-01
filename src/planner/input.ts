@@ -48,7 +48,7 @@ export const isCandidate = (f: FunctionInfo): boolean => !f.unsupported && f.ins
 const isTrivial = (f: FunctionInfo): boolean => f.lines <= 5 && f.complexity === 1 && !f.calls.length && !f.externals.length && !f.unresolvedCalls.length && !f.routes.length;
 
 export function plannerInput(analysis: Analysis, functions: FunctionInfo[]): PlannerFunction[] {
-  // Sources are read without Spanwise's own wrappers, so planning again after `apply` sees the same input.
+  // Sources are read without Radiosonde's own wrappers, so planning again after `apply` sees the same input.
   const sources = new Map<string, Map<number, string>>();
   const source = (f: FunctionInfo): string => {
     let bySpot = sources.get(f.file);

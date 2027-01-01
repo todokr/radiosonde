@@ -1,6 +1,6 @@
 import type { Config } from "../config.js";
 import { planHash, resolvePlan, spanNames } from "../plan.js";
-import { SpanwiseError, type Analysis, type FunctionInfo, type Plan } from "../types.js";
+import { RadiosondeError, type Analysis, type FunctionInfo, type Plan } from "../types.js";
 import { readJson, sha, statePath, writeState } from "../util.js";
 import { isCandidate, plannerInput, type PlannerFunction } from "./input.js";
 import { PROMPT_VERSION, SYSTEM, userMessage, type Answer, type Decision } from "./prompt.js";
@@ -77,7 +77,7 @@ export async function createPlan(analysis: Analysis, config: Config, prep: Prepa
   if (opts.answers) {
     for (const d of opts.answers.decisions) decisions.set(d.id, d);
     const missing = prep.candidates.filter((f) => !decisions.has(f.id)).map((f) => f.id);
-    if (missing.length) throw new SpanwiseError(`The answers leave out ${missing.length} function(s):\n  ${missing.slice(0, 20).join("\n  ")}`);
+    if (missing.length) throw new RadiosondeError(`The answers leave out ${missing.length} function(s):\n  ${missing.slice(0, 20).join("\n  ")}`);
     generator = { provider: "answers", input: prep.inputHash, output: "" };
   } else if (config.llm.provider === "static" && !opts.ask) {
     for (const d of staticDecisions(analysis, prep.candidates)) decisions.set(d.id, d);
@@ -115,7 +115,7 @@ async function decide(batch: Preparation["batches"][number], root: string, confi
     collect((await ask(`${batch.message}\n\nReturn decisions only for these functions:\n${missing.join("\n")}`)).decisions);
     missing = batch.ids.filter((id) => !got.has(id));
   }
-  if (missing.length) throw new SpanwiseError(`The model left out ${missing.length} function(s), e.g. ${missing[0]}. Run the command again.`);
+  if (missing.length) throw new RadiosondeError(`The model left out ${missing.length} function(s), e.g. ${missing[0]}. Run the command again.`);
   const result = batch.ids.map((id) => got.get(id)!);
   writeState(root, cacheFile(config, batch.message), JSON.stringify(result));
   return result;

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import YAML from "yaml";
 import { z } from "zod";
-import { CATEGORIES, SpanwiseError, type Analysis, type FunctionInfo, type Plan } from "./types.js";
+import { CATEGORIES, RadiosondeError, type Analysis, type FunctionInfo, type Plan } from "./types.js";
 import { sha, writeAtomic } from "./util.js";
 
 const Item = z.strictObject({
@@ -31,10 +31,10 @@ export function readPlan(file: string): Plan | undefined {
   try {
     raw = YAML.parse(fs.readFileSync(file, "utf8"));
   } catch (e) {
-    throw new SpanwiseError(`${path.basename(file)} is not valid YAML: ${(e as Error).message}`);
+    throw new RadiosondeError(`${path.basename(file)} is not valid YAML: ${(e as Error).message}`);
   }
   const r = PlanSchema.safeParse(raw);
-  if (!r.success) throw new SpanwiseError(`${path.basename(file)} is invalid:\n${z.prettifyError(r.error)}`);
+  if (!r.success) throw new RadiosondeError(`${path.basename(file)} is invalid:\n${z.prettifyError(r.error)}`);
   return r.data as Plan;
 }
 
@@ -46,14 +46,14 @@ export function writePlan(file: string, plan: Plan): void {
   );
   writeAtomic(
     file,
-    `# Spanwise instrumentation plan. Review it, edit it, commit it, then run \`spanwise apply\`.
+    `# Radiosonde instrumentation plan. Review it, edit it, commit it, then run \`radiosonde apply\`.
 # Move an entry between \`spans\` and \`excluded\` to change the decision.
 # Add \`locked: true\` to keep an entry when the plan is regenerated.
 ${body}`,
   );
 }
 
-/** True when someone changed the plan since Spanwise wrote it. */
+/** True when someone changed the plan since Radiosonde wrote it. */
 export const isEdited = (plan: Plan): boolean => plan.generator.output !== planHash(plan);
 
 export interface ResolvedPlan {

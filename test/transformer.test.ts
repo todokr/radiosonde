@@ -49,12 +49,12 @@ describe("wrapping", () => {
     expect(first.skipped).toEqual([]);
     expect(second.changes).toEqual([]);
     expect(after.functions.map((f) => [f.id, f.hash])).toEqual(before.functions.map((f) => [f.id, f.hash]));
-    expect(fs.existsSync(path.join(root, "src/spanwise-runtime.ts"))).toBe(false);
+    expect(fs.existsSync(path.join(root, "src/radiosonde-runtime.ts"))).toBe(false);
   });
   for (const e of entries)
     it(`${e.name}: wraps and rolls back byte for byte`, () => {
       expect(wrapped.get(e.file)!.match(/(withSpan|traced)\(/g)).toHaveLength(e.names.length);
-      for (const n of e.names) expect(after.functions.find((f) => f.file === e.file && f.name === n)?.instrumentation).toEqual({ by: "spanwise", spanName: n });
+      for (const n of e.names) expect(after.functions.find((f) => f.file === e.file && f.name === n)?.instrumentation).toEqual({ by: "radiosonde", spanName: n });
       expect(read(root, e.file)).toBe(e.source);
     });
 
@@ -62,7 +62,7 @@ describe("wrapping", () => {
     const root = ts("import path from 'node:path'\nexport const f = () => {\n  return path.sep\n}\n");
     apply(root, ["f"]);
     expect(read(root, "src/a.ts")).toBe(
-      "import path from 'node:path'\nimport { traced } from './spanwise-runtime.js'\nconst fImpl = () => {\n  return path.sep\n}\nexport const f = traced('f', fImpl)\n",
+      "import path from 'node:path'\nimport { traced } from './radiosonde-runtime.js'\nconst fImpl = () => {\n  return path.sep\n}\nexport const f = traced('f', fImpl)\n",
     );
   });
 
@@ -83,7 +83,7 @@ describe("wrapping", () => {
     write(
       root,
       "src/a.ts",
-      'import { withSpan } from "./spanwise-runtime.js";\nexport function a() {\n\treturn withSpan(\n\t\t"a",\n\t\t() => {\n\t\t\tconst added = 1;\n\t\t\treturn added;\n\t\t},\n\t);\n}\nexport function b() {\n  return withSpan("b", () => 2);\n}\n',
+      'import { withSpan } from "./radiosonde-runtime.js";\nexport function a() {\n\treturn withSpan(\n\t\t"a",\n\t\t() => {\n\t\t\tconst added = 1;\n\t\t\treturn added;\n\t\t},\n\t);\n}\nexport function b() {\n  return withSpan("b", () => 2);\n}\n',
     );
     rollback(root, ["a"]);
     expect(read(root, "src/a.ts")).toMatch(/function a\(\) \{\n\t+const added = 1;\n\t+return added;\n\}/);
@@ -100,7 +100,7 @@ describe("wrapping", () => {
     expect(apply(root, ["f"]).skipped[0]?.reason).toMatch(/hand-written/);
     const other = ts("const traced = 1;\nexport function f() {\n  return traced;\n}\n");
     apply(other, ["f"]);
-    expect(read(other, "src/a.ts")).toContain("traced as spanwiseTraced");
+    expect(read(other, "src/a.ts")).toContain("traced as radiosondeTraced");
     rollback(other);
     expect(read(other, "src/a.ts")).toBe("const traced = 1;\nexport function f() {\n  return traced;\n}\n");
   });
@@ -132,7 +132,7 @@ describe("the form of the wrapper", () => {
     expect(form('import { b } from "./b.js";\nexport function f() {\n  return 1;\n}\nexport const g = () => b();\n', "f", { "src/b.ts": b })).toContain("withSpan(");
   });
   it("always wraps the body when the project asks for it", () => {
-    const config = { "spanwise.config.json": '{"apply":{"wrap":"body"}}' };
+    const config = { "radiosonde.config.json": '{"apply":{"wrap":"body"}}' };
     expect(form("export const f = (a: number) => {\n  return a;\n};\n", "f", config)).toContain('export const f = (a: number) => {\n  return withSpan("f", () => {\n');
     expect(form("export function f() {\n  return 1;\n}\n", "f", config)).toContain('export function f() {\n  return withSpan("f", () => {\n');
   });
@@ -172,8 +172,8 @@ export function ok() { return 1; }
 
 describe("the helper", () => {
   it("never overwrites a file it did not write", () => {
-    const root = ts("export const f = () => 1;\n", { "src/spanwise-runtime.ts": "export const mine = 1;\n" });
-    expect(() => apply(root, ["f"])).toThrow(/not written by Spanwise/);
+    const root = ts("export const f = () => 1;\n", { "src/radiosonde-runtime.ts": "export const mine = 1;\n" });
+    expect(() => apply(root, ["f"])).toThrow(/not written by Radiosonde/);
     expect(read(root, "src/a.ts")).toBe("export const f = () => 1;\n");
   });
 
@@ -184,25 +184,25 @@ describe("the helper", () => {
       "src/b.ts": "export const b = 1;\n",
     });
     apply(bundler, ["f"]);
-    expect(read(bundler, "src/lib/a.ts")).toContain('from "../spanwise-runtime";');
+    expect(read(bundler, "src/lib/a.ts")).toContain('from "../radiosonde-runtime";');
     const aliased = (first: string, runtime?: object, paths: object = { "~/*": ["./app/*"] }) => {
       const root = project({
         "tsconfig.json": JSON.stringify({ compilerOptions: { module: "ESNext", moduleResolution: "Bundler", strict: true, noEmit: true, types: ["node"], paths }, include: ["app"] }),
         "app/x/y/a.ts": `${first}\nexport const f = () => b;\n`,
         "app/x/c.ts": 'import { b } from "../b";\nexport const c = b;\n',
         "app/b.ts": "export const b = 1;\n",
-        "spanwise.config.json": JSON.stringify({ runtime: runtime ?? {} }),
+        "radiosonde.config.json": JSON.stringify({ runtime: runtime ?? {} }),
       });
       apply(root, ["f"]);
-      return /from "(.*spanwise-runtime.*)"/.exec(read(root, "app/x/y/a.ts"))![1];
+      return /from "(.*radiosonde-runtime.*)"/.exec(read(root, "app/x/y/a.ts"))![1];
     };
-    expect(aliased('import { b } from "~/b";')).toBe("~/spanwise-runtime");
-    expect(aliased('import { b } from "b";', {}, { "*": ["./app/*"] })).toBe("spanwise-runtime");
-    expect(aliased('import { b } from "../../b";\nimport "node:fs";\nimport "typescript";', {}, { "*": ["./app/*"] })).toBe("../../spanwise-runtime");
-    expect(aliased('import { b } from "../../b";')).toBe("../../spanwise-runtime");
-    expect(aliased('import { b } from "../../b";', { importPath: "~/spanwise-runtime" })).toBe("~/spanwise-runtime");
+    expect(aliased('import { b } from "~/b";')).toBe("~/radiosonde-runtime");
+    expect(aliased('import { b } from "b";', {}, { "*": ["./app/*"] })).toBe("radiosonde-runtime");
+    expect(aliased('import { b } from "../../b";\nimport "node:fs";\nimport "typescript";', {}, { "*": ["./app/*"] })).toBe("../../radiosonde-runtime");
+    expect(aliased('import { b } from "../../b";')).toBe("../../radiosonde-runtime");
+    expect(aliased('import { b } from "../../b";', { importPath: "~/radiosonde-runtime" })).toBe("~/radiosonde-runtime");
     const strip = ts('import { b } from "./b.ts";\nexport const f = () => b;\n', { "src/b.ts": "export const b = 1;\n", "tsconfig.json": TSCONFIG.replace('"strict":true', '"strict":true,"allowImportingTsExtensions":true,"noEmit":true') });
     apply(strip, ["f"]);
-    expect(read(strip, "src/a.ts")).toContain('from "./spanwise-runtime.ts";');
+    expect(read(strip, "src/a.ts")).toContain('from "./radiosonde-runtime.ts";');
   });
 });

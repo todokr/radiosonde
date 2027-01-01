@@ -1,4 +1,4 @@
-# Spanwise instrumentation plan. Review it, edit it, commit it, then run `spanwise apply`.
+# Radiosonde instrumentation plan. Review it, edit it, commit it, then run `radiosonde apply`.
 # Move an entry between `spans` and `excluded` to change the decision.
 # Add `locked: true` to keep an entry when the plan is regenerated.
 version: 1

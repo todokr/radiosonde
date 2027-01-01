@@ -4,7 +4,7 @@ export type RuntimeFormat = "ts" | "esm" | "cjs";
 
 /**
  * Source of the helper written into the project. The project owns it, so production code
- * depends only on `@opentelemetry/api`, never on the `spanwise` dev dependency.
+ * depends only on `@opentelemetry/api`, never on the `radiosonde` dev dependency.
  */
 export function runtimeSource(format: RuntimeFormat, opts: { recordExceptionDetails: boolean }): string {
   const t = (annotation: string): string => (format === "ts" ? annotation : "");
@@ -17,14 +17,14 @@ export function runtimeSource(format: RuntimeFormat, opts: { recordExceptionDeta
     ? `  span.recordException(error instanceof Error ? error : String(error));
   span.setStatus({ code: SpanStatusCode.ERROR, message: error instanceof Error ? error.message : String(error) });`
     : `  // Messages and stacks can contain argument values, so only the type is recorded.
-  // Set runtime.recordExceptionDetails in spanwise.config.json to record them.
+  // Set runtime.recordExceptionDetails in radiosonde.config.json to record them.
   span.addEvent("exception", { "exception.type": type });
   span.setStatus({ code: SpanStatusCode.ERROR });`;
-  return `// ${RUNTIME_MARKER}. \`spanwise apply\` overwrites this file and \`spanwise rollback\` removes it.
+  return `// ${RUNTIME_MARKER}. \`radiosonde apply\` overwrites this file and \`radiosonde rollback\` removes it.
 /* eslint-disable */
 ${imports}
 
-const tracer = trace.getTracer("spanwise");
+const tracer = trace.getTracer("radiosonde");
 
 ${doc('/** @param {import("@opentelemetry/api").Span} span @param {any} error */\n')}function fail(span${t(": Span")}, error${t(": unknown")})${t(": void")} {
   // React Router and Remix throw a Response to redirect or to answer with 4xx. That is not a failure.
@@ -84,7 +84,7 @@ ${doc("  /** @this {any} @param {any[]} args */\n")}  const wrapper = function (
   };
   // Express tells error handlers from other middleware by their number of parameters.
   Object.defineProperty(wrapper, "length", { value: fn.length, configurable: true });
-  // Spanwise renames \`save\` to \`saveImpl\` when it wraps it.
+  // Radiosonde renames \`save\` to \`saveImpl\` when it wraps it.
   Object.defineProperty(wrapper, "name", { value: fn.name.replace(/Impl\\d*$/, "") || name, configurable: true });
   return ${format === "ts" ? "wrapper as unknown as F" : "/** @type {any} */ (wrapper)"};
 }

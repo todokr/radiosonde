@@ -13,7 +13,7 @@ import { readAnswers } from "../planner/providers.js";
 import { isEdited, readPlan, writePlan } from "../plan.js";
 import { buildReport } from "../report.js";
 import { formatDiff, planChanges, revertChanges, rollbackChanges, saveOriginals, writeChanges, type ChangeSet } from "../transformer/index.js";
-import { SpanwiseError, type Plan } from "../types.js";
+import { RadiosondeError, type Plan } from "../types.js";
 import { verify } from "../verifier/index.js";
 import * as print from "./print.js";
 
@@ -26,7 +26,7 @@ interface Common {
   tsconfig?: string;
 }
 
-const program = new Command("spanwise")
+const program = new Command("radiosonde")
   .description("The right spans, automatically.")
   .version(version)
   .showHelpAfterError("(run with --help for usage)");
@@ -51,13 +51,13 @@ const note = (text: string): void => console.error(text);
 
 const needPlan = (file: string): Plan => {
   const plan = readPlan(file);
-  if (!plan) throw new SpanwiseError(`${path.basename(file)} not found. Run \`spanwise plan\` first.`);
+  if (!plan) throw new RadiosondeError(`${path.basename(file)} not found. Run \`radiosonde plan\` first.`);
   return plan;
 };
 
 /** Asks on a terminal. Elsewhere the caller has to pass the flag. */
 async function confirm(question: string, flag: string): Promise<boolean> {
-  if (!process.stdin.isTTY) throw new SpanwiseError(`${question}\nNot a terminal, so nothing was done. Pass ${flag} to go ahead.`);
+  if (!process.stdin.isTTY) throw new RadiosondeError(`${question}\nNot a terminal, so nothing was done. Pass ${flag} to go ahead.`);
   const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
   const answer = await rl.question(`${question} [y/N] `);
   rl.close();
@@ -95,7 +95,7 @@ command("plan", "choose the functions that deserve a span")
       return;
     }
     if (previous && isEdited(previous) && !o.force)
-      throw new SpanwiseError(
+      throw new RadiosondeError(
         `${path.basename(planFile)} was edited by hand. Regenerating would drop those edits, except entries with \`locked: true\`.\nPass --force to regenerate anyway.`,
       );
     const answers = o.answers === undefined ? undefined : readAnswers(path.resolve(o.answers));
@@ -159,7 +159,7 @@ async function carryOut(o: Common & { yes?: boolean; dryRun?: boolean; whitespac
   let failure = attempt(set);
   if (failure && failure.command === check) {
     const before = runCheck(set.root, check);
-    if (before) throw new SpanwiseError(`\`${check}\` also fails without the changes, so Spanwise could not tell whether they are safe. They were undone.\n${before}`);
+    if (before) throw new RadiosondeError(`\`${check}\` also fails without the changes, so Radiosonde could not tell whether they are safe. They were undone.\n${before}`);
     const tried = new Set([JSON.stringify(set.changes)]);
     for (const next of alternatives) {
       const other = next();
@@ -169,7 +169,7 @@ async function carryOut(o: Common & { yes?: boolean; dryRun?: boolean; whitespac
       if (!failure) break;
     }
   }
-  if (failure) throw new SpanwiseError(`\`${failure.command}\` fails with the changes, so they were undone.\n${failure.output}`);
+  if (failure) throw new RadiosondeError(`\`${failure.command}\` fails with the changes, so they were undone.\n${failure.output}`);
   if (format) saveOriginals(set);
   if (o.json) console.log(JSON.stringify({ ...summarize(), applied: true }, null, 2));
   else console.log(`Done. ${set.changes.length} file${set.changes.length > 1 ? "s" : ""} changed.`);
@@ -186,13 +186,13 @@ command("apply", "make the source match the plan")
     // A project with its own check is compiled once by that command instead of twice.
     const compile = !config.apply.checkCommand;
     await carryOut(o, planChanges(root, config, plan, { compile }), config, "Change", [
-      // Spanwise's own, slower type check finds the functions that need the other form of the wrapper.
+      // Radiosonde's own, slower type check finds the functions that need the other form of the wrapper.
       () => planChanges(root, config, plan),
       () => planChanges(root, config, plan, { bodyOnly: true }),
     ]);
   });
 
-command("diff", "show what Spanwise added to the source")
+command("diff", "show what Radiosonde added to the source")
   .option("--whitespace", "show lines that only change indentation")
   .action((o: Common & { whitespace?: boolean }) => {
     const { root, config } = context(o);
@@ -201,11 +201,11 @@ command("diff", "show what Spanwise added to the source")
     const changes = applied.changes.map(({ file, before, after }) => ({ file, ...(after !== undefined && { before: after }), ...(before !== undefined && { after: before }) }));
     const diff = formatDiff(changes, { whitespace: !!o.whitespace });
     out(o, { files: changes.map((c) => c.file), functions: applied.removed, diff }, () =>
-      changes.length ? `${diff}\n${applied.removed.length} functions instrumented in ${changes.length} files.` : "Spanwise has not changed this project.",
+      changes.length ? `${diff}\n${applied.removed.length} functions instrumented in ${changes.length} files.` : "Radiosonde has not changed this project.",
     );
   });
 
-command("rollback", "remove Spanwise's spans from the source")
+command("rollback", "remove Radiosonde's spans from the source")
   .argument("[functions...]", "names, ids or span names; everything when left out")
   .option("-y, --yes", "write without asking")
   .option("--dry-run", "show the diff and stop")
@@ -213,7 +213,7 @@ command("rollback", "remove Spanwise's spans from the source")
   .action(async (functions: string[], o: Common & { yes?: boolean; dryRun?: boolean; whitespace?: boolean }) => {
     const { root, config } = context(o);
     await carryOut(o, rollbackChanges(root, config, functions.length ? functions : undefined), { ...config, apply: { ...config.apply, checkCommand: undefined } }, "Restore");
-    if (functions.length && !o.json) note("The plan still lists these functions. Move them to `excluded`, or the next `spanwise apply` adds them again.");
+    if (functions.length && !o.json) note("The plan still lists these functions. Move them to `excluded`, or the next `radiosonde apply` adds them again.");
   });
 
 const positive = (v: string): number => {
@@ -239,8 +239,8 @@ command("verify", "run the application and check the spans it produces")
     const start = o.start ?? (o.command ? undefined : config.verify.start);
     const readyUrl = o.ready ?? (start ? config.verify.readyUrl : undefined);
     if (o.run && !cmd)
-      throw new SpanwiseError("Spanwise needs a command that exercises the application, e.g. `spanwise verify --command \"npm run test:e2e\"`.\nSet verify.command in spanwise.config.json to make it permanent, or pass --no-run to skip this part.");
-    if (o.run && start && !readyUrl) throw new SpanwiseError("--start needs --ready <url> to know when the server is up.");
+      throw new RadiosondeError("Radiosonde needs a command that exercises the application, e.g. `radiosonde verify --command \"npm run test:e2e\"`.\nSet verify.command in radiosonde.config.json to make it permanent, or pass --no-run to skip this part.");
+    if (o.run && start && !readyUrl) throw new RadiosondeError("--start needs --ready <url> to know when the server is up.");
     const { analysis } = analyze(root, config);
     const report = await verify(root, config, analysis, plan, findHelper(root, config), {
       ...(o.run && cmd && { command: cmd }),
@@ -264,7 +264,7 @@ command("report", "summarize the state of the instrumentation")
   });
 
 program.parseAsync().catch((e: unknown) => {
-  if (e instanceof SpanwiseError) console.error(`spanwise: ${e.message}`);
+  if (e instanceof RadiosondeError) console.error(`radiosonde: ${e.message}`);
   else console.error(e);
   process.exitCode = 1;
 });

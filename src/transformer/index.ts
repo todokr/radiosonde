@@ -8,7 +8,7 @@ import { existingHelper, loadProject, RUNTIME_BASENAME, RUNTIME_MARKER, type Pro
 import { findRuntimeImport, findWrapper, functionNodes, isRuntimeSpecifier, originalTokens, parse, type FunctionNode } from "../analyzer/wrapper.js";
 import type { Config } from "../config.js";
 import { resolvePlan } from "../plan.js";
-import { SpanwiseError, type Analysis, type FunctionInfo, type Plan } from "../types.js";
+import { RadiosondeError, type Analysis, type FunctionInfo, type Plan } from "../types.js";
 import { readJson, sha, statePath, toPosix, writeAtomic, writeState } from "../util.js";
 import { unwrapFunctions, wrapFunctions, type WrapForm, type WrapTarget } from "./edit.js";
 import { importCycles, wrapForm } from "./form.js";
@@ -119,23 +119,23 @@ function assertApiInstalled(root: string): void {
   try {
     createRequire(path.join(root, "package.json")).resolve("@opentelemetry/api");
   } catch {
-    throw new SpanwiseError("The instrumented code imports @opentelemetry/api, which is not installed. Run: npm install @opentelemetry/api");
+    throw new RadiosondeError("The instrumented code imports @opentelemetry/api, which is not installed. Run: npm install @opentelemetry/api");
   }
 }
 
-/** Computes the edits that remove Spanwise's wrappers, all of them or the named functions only. */
+/** Computes the edits that remove Radiosonde's wrappers, all of them or the named functions only. */
 export function rollbackChanges(root: string, config: Config, only?: string[]): ChangeSet {
   const ws = openWorkspace(root, config);
   const desired = new Map<string, Desired>();
   const unknown = new Set(only);
   for (const f of ws.analysis.functions) {
-    if (f.instrumentation?.by !== "spanwise") continue;
+    if (f.instrumentation?.by !== "radiosonde") continue;
     const { spanName } = f.instrumentation;
     const hits = only?.filter((o) => o === f.name || o === f.id || o === spanName) ?? [];
     for (const h of hits) unknown.delete(h);
     if (only?.length && !hits.length) desired.set(f.id, { spanName });
   }
-  if (only?.length && unknown.size) throw new SpanwiseError(`Not instrumented by Spanwise: ${[...unknown].join(", ")}`);
+  if (only?.length && unknown.size) throw new RadiosondeError(`Not instrumented by Radiosonde: ${[...unknown].join(", ")}`);
   const { forms: _, ...set } = compute(ws, desired, config);
   return { ...set, skipped: [], warnings: [] };
 }
@@ -145,7 +145,7 @@ function compute(ws: Workspace, desired: Map<string, Desired>, config: Config): 
   const { root } = project;
   const byFile = new Map<string, FunctionInfo[]>();
   for (const f of ws.analysis.functions)
-    if (desired.has(f.id) || f.instrumentation?.by === "spanwise") byFile.set(f.file, [...(byFile.get(f.file) ?? []), f]);
+    if (desired.has(f.id) || f.instrumentation?.by === "radiosonde") byFile.set(f.file, [...(byFile.get(f.file) ?? []), f]);
 
   const added: string[] = [];
   const removed: string[] = [];
@@ -166,7 +166,7 @@ function compute(ws: Workspace, desired: Map<string, Desired>, config: Config): 
     const wrap = new Map<string, string>();
     for (const info of fns) {
       const want = desired.get(info.id);
-      const have = info.instrumentation?.by === "spanwise" ? info.instrumentation.spanName : undefined;
+      const have = info.instrumentation?.by === "radiosonde" ? info.instrumentation.spanName : undefined;
       if (want && have === want.spanName) unchanged.push(info.id);
       else if (want) {
         wrap.set(info.id, want.spanName);
@@ -248,7 +248,7 @@ function assertOnlyWrapped(file: string, before: ts.SourceFile, afterText: strin
   const a = functionNodes(before);
   const b = functionNodes(after);
   const same = a.length === b.length && originalTokens(before, before).join("\0") === originalTokens(after, after).join("\0");
-  if (syntax.length || !same) throw new Error(`Spanwise produced a wrong edit for ${file}. Nothing was written. Please report this.`);
+  if (syntax.length || !same) throw new Error(`Radiosonde produced a wrong edit for ${file}. Nothing was written. Please report this.`);
 }
 
 // ---------------------------------------------------------------------------
@@ -266,10 +266,10 @@ function runtimeTarget(ws: Workspace, importers: string[], config: Config): { fi
   const isTs = importers.some((f) => /\.[cm]?tsx?$/.test(f));
   const format: RuntimeFormat = isTs ? "ts" : importers.some((f) => usesImportSyntax(ws.source(f), project)) ? "esm" : "cjs";
   const ext = isTs ? ".ts" : ".js";
-  if (config.runtime.importPath && !isRuntimeSpecifier(config.runtime.importPath)) throw new SpanwiseError(`runtime.importPath must end in ${RUNTIME_BASENAME}`);
+  if (config.runtime.importPath && !isRuntimeSpecifier(config.runtime.importPath)) throw new RadiosondeError(`runtime.importPath must end in ${RUNTIME_BASENAME}`);
   if (config.runtime.file) {
     const file = path.resolve(project.root, config.runtime.file);
-    if (path.basename(file).replace(/\.[jt]s$/, "") !== RUNTIME_BASENAME) throw new SpanwiseError(`runtime.file must be named ${RUNTIME_BASENAME}${ext}`);
+    if (path.basename(file).replace(/\.[jt]s$/, "") !== RUNTIME_BASENAME) throw new RadiosondeError(`runtime.file must be named ${RUNTIME_BASENAME}${ext}`);
     return { file, format };
   }
   return { file: existingHelper(project, config) ?? path.join(sourceRoot(project), RUNTIME_BASENAME + ext), format };
@@ -284,7 +284,7 @@ function runtimeChanges(ws: Workspace, runtime: { file: string; format: RuntimeF
   if (!runtime) return out;
   const before = fs.existsSync(runtime.file) ? fs.readFileSync(runtime.file, "utf8") : undefined;
   if (before !== undefined && !before.includes(RUNTIME_MARKER))
-    throw new SpanwiseError(`${rel(runtime.file)} exists and was not written by Spanwise. Set runtime.file to another location.`);
+    throw new RadiosondeError(`${rel(runtime.file)} exists and was not written by Radiosonde. Set runtime.file to another location.`);
   const after = runtimeSource(runtime.format, config.runtime);
   // A formatter may have touched the helper; rewrite it only when the code differs.
   const norm = (s: string): string => s.replace(/[\s;,()'"`]+/g, "");
@@ -322,7 +322,7 @@ const extensionOf = (own: string[]): ImportExtension | undefined => {
   return best[1] ? best[0] : undefined;
 };
 
-/** The helper as the `paths` in tsconfig.json name it, e.g. `~/spanwise-runtime`, and which imports use that alias. */
+/** The helper as the `paths` in tsconfig.json name it, e.g. `~/radiosonde-runtime`, and which imports use that alias. */
 function helperAliases(project: ProjectFiles, runtime: string): { alias: string; covers: (specifier: string) => boolean }[] {
   const { options } = project;
   const base = options.baseUrl ?? (options as { pathsBasePath?: string }).pathsBasePath ?? project.root;
@@ -449,7 +449,7 @@ function check(ws: Workspace, set: Pick<ChangeSet, "changes" | "added" | "rename
   const files = new Set(fresh.map((d) => d.file));
   const suspects = [...forms].filter(([id, form]) => form !== "body" && files.has(ws.byId.get(id)!.file));
   if (suspects.length) return suspects.map(([id]) => ({ id, reason: "" }));
-  throw new SpanwiseError(`The instrumented code would not compile. Nothing was written.\n  ${fresh.slice(0, 20).map((d) => d.text).join("\n  ")}`);
+  throw new RadiosondeError(`The instrumented code would not compile. Nothing was written.\n  ${fresh.slice(0, 20).map((d) => d.text).join("\n  ")}`);
 }
 
 const fullyAnnotated = (fn: FunctionNode): boolean => !!fn.type && fn.parameters.every((p) => p.type);
@@ -472,7 +472,7 @@ export function writeChanges(set: ChangeSet): void {
   const abs = (c: FileChange): string => path.join(set.root, c.file);
   for (const c of set.changes) {
     const now = fs.existsSync(abs(c)) ? fs.readFileSync(abs(c), "utf8") : undefined;
-    if (now !== c.before) throw new SpanwiseError(`${c.file} changed while Spanwise was running. Nothing was written. Run the command again.`);
+    if (now !== c.before) throw new RadiosondeError(`${c.file} changed while Radiosonde was running. Nothing was written. Run the command again.`);
   }
   const done: FileChange[] = [];
   try {
