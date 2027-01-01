@@ -88,6 +88,7 @@ type Forms = Map<string, WrapForm>;
  */
 export function planChanges(root: string, config: Config, plan: Plan, opts: { compile?: boolean; bodyOnly?: boolean } = {}): ChangeSet {
   const compile = opts.compile ?? true;
+  const forceBody = opts.bodyOnly || config.apply.wrap === "body";
   const ws = openWorkspace(root, config);
   const resolved = resolvePlan(plan, ws.analysis);
   const desired = new Map<string, Desired>();
@@ -95,7 +96,7 @@ export function planChanges(root: string, config: Config, plan: Plan, opts: { co
   for (const { fn, spanName } of resolved.spans) {
     if (fn.unsupported) skipped.push({ function: fn.id, reason: fn.unsupported });
     else if (fn.instrumentation?.by === "manual") skipped.push({ function: fn.id, reason: "already has a hand-written span" });
-    else desired.set(fn.id, { spanName, ...(opts.bodyOnly && { forceBody: true }) });
+    else desired.set(fn.id, { spanName, ...(forceBody && { forceBody }) });
   }
 
   if (desired.size) assertApiInstalled(root);

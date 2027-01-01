@@ -131,6 +131,11 @@ describe("the form of the wrapper", () => {
     const b = 'import { f } from "./a.js";\nexport const b = () => f();\n';
     expect(form('import { b } from "./b.js";\nexport function f() {\n  return 1;\n}\nexport const g = () => b();\n', "f", { "src/b.ts": b })).toContain("withSpan(");
   });
+  it("always wraps the body when the project asks for it", () => {
+    const config = { "spanwise.config.json": '{"apply":{"wrap":"body"}}' };
+    expect(form("export const f = (a: number) => {\n  return a;\n};\n", "f", config)).toContain('export const f = (a: number) => {\n  return withSpan("f", () => {\n');
+    expect(form("export function f() {\n  return 1;\n}\n", "f", config)).toContain('export function f() {\n  return withSpan("f", () => {\n');
+  });
   it("falls back to the body when the smaller edit does not compile", () => {
     // A function that refers to its own type cannot be inferred through a call.
     const after = form("export function f(n: number) {\n  const again: typeof f | undefined = n ? f : undefined;\n  return again ? 1 : 2;\n}\n");

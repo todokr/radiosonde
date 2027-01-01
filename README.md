@@ -83,6 +83,7 @@ Jest はテストごとに独立したグローバルを使うため、Jest の�
     "recordExceptionDetails": false
   },
   "apply": {
+    "wrap": "auto",                  // "body" なら、どの関数も本体を包む
     "formatCommand": "npx prettier --write", // 変更したファイル名を後ろに付けて実行する
     "checkCommand": "npx tsc --noEmit"
   },
@@ -91,6 +92,8 @@ Jest はテストごとに独立したグローバルを使うため、Jest の�
 ```
 
 `apply` は書き込んだあとに `formatCommand`、`checkCommand` の順で実行し、どちらかが失敗したら変更を取り消します。`formatCommand` を使うと元のソースを `.spanwise/` に残し、`rollback` でそのまま戻します（適用後に編集したファイルは、包みだけを外して formatter をかけます）。`checkCommand` があると Spanwise 自身の型チェックを省くので、大きなプロジェクトでは設定したほうが速くなります。
+
+既定の `wrap: "auto"` は、関数の後ろに `export const` の行を足すことがあります。宣言の順序を検査する lint（`const` を関数より前に置かせる規則など）があるなら、`"body"` が合います。本体の字下げは変わりますが、宣言は動きません。計装済みのコードに反映するには、`rollback` してから `apply` します。
 
 例外のメッセージには引数の値が入りうるので、既定では例外の型だけを Span に残します。メッセージとスタックも残すには `recordExceptionDetails` を `true` にします。引数、戻り値、ローカル変数は記録しません。
 
