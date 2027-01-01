@@ -43,6 +43,8 @@ export interface FunctionInfo {
   end: Position;
   params: { name: string; type?: string }[];
   lines: number;
+  /** Number of tokens, ignoring formatting and any Radiosonde wrapper. */
+  tokens: number;
   /** Cyclomatic complexity. */
   complexity: number;
   /** A condition near the top returns before any work is awaited, so many calls may do nothing. */
@@ -74,6 +76,15 @@ export interface Analysis {
   functions: FunctionInfo[];
 }
 
+/** What a function looked like when its plan entry was decided. `radiosonde check` compares it with the code. */
+export interface Baseline {
+  tokens: number;
+  complexity: number;
+  /** Names of the project's functions it calls. */
+  calls: string[];
+  externals: string[];
+}
+
 export interface PlanSpan {
   function: string;
   file: string;
@@ -83,6 +94,7 @@ export interface PlanSpan {
   reason: string;
   /** Kept as is when the plan is regenerated. */
   locked?: boolean;
+  baseline?: Baseline;
 }
 
 export interface PlanExclusion {
@@ -91,6 +103,8 @@ export interface PlanExclusion {
   category: Category;
   reason: string;
   locked?: boolean;
+  /** Left over when an entry was moved here from `spans`. Not used. */
+  baseline?: Baseline;
 }
 
 export interface Plan {
@@ -106,6 +120,15 @@ export interface Plan {
   spans: PlanSpan[];
   excluded: PlanExclusion[];
 }
+
+/**
+ * What `radiosonde check` looks for.
+ * - new: a function that probably deserves a span, and that the plan does not know.
+ * - changed: a planned function that is no longer what it was when it was chosen.
+ * - lost: a planned span whose function was renamed, moved or deleted.
+ */
+export const FINDINGS = ["new", "changed", "lost"] as const;
+export type FindingKind = (typeof FINDINGS)[number];
 
 /** An error whose message is meant for the user; the CLI prints it without a stack trace. */
 export class RadiosondeError extends Error {

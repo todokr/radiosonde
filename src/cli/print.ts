@@ -1,4 +1,5 @@
 import util from "node:util";
+import type { AcceptResult, CheckReport } from "../check.js";
 import { CATEGORIES, type Analysis, type Plan } from "../types.js";
 import type { InstrumentationReport } from "../report.js";
 import type { ChangeSet } from "../transformer/index.js";
@@ -102,6 +103,43 @@ export function verification(r: VerifyReport, strictMiss: boolean): string {
   } else lines.push("The application was not run, so no real spans were checked.", "");
   lines.push(r.ok && !strictMiss ? paint("green", r.run ? "Verified." : "Source and helper are fine.") : paint("red", "Verification failed."));
   return lines.join("\n");
+}
+
+export function check(r: CheckReport): string {
+  const at = (x: { file: string; line: number }): string => dim(`${x.file}:${x.line}`);
+  const name = (id: string): string => id.slice(id.indexOf("#") + 1);
+  const mark = (kind: CheckReport["failed"][number]): string => (r.failed.includes(kind) ? ok(false) : "!");
+  const section = (kind: CheckReport["failed"][number], title: string, hint: string, items: string[]): string[] =>
+    items.length ? [`${mark(kind)} ${bold(`${title} (${items.length})`)}`, ...list(items.map((i) => `  ${i}`)), dim(`  ${hint}`), ""] : [];
+  const lines = [
+    ...section("new", "New functions that may deserve a span", "Add one to `spans`, or run `radiosonde plan`. To leave it out: radiosonde accept <function>", r.new.map((f) => `${name(f.function)}  ${at(f)}\n    ${f.reason}`)),
+    ...section("changed", "Planned functions that changed a lot", "Is the span still in the right place? If so: radiosonde accept <function>", r.changed.map((f) => `${name(f.function)}  ${at(f)}\n    ${f.changes.join("\n    ")}`)),
+    ...section(
+      "lost",
+      "Plan entries that lost their function",
+      "To follow the ones that moved and remove the rest: radiosonde accept <function>",
+      r.lost.map((l) => `${l.function}${l.file ? `  ${dim(l.file)}` : ""}\n    ${l.ambiguous ? "matches several functions; add `file` to the entry" : l.movedTo ? `probably now ${name(l.movedTo.function)}  ${at(l.movedTo)}` : "no longer exists"}`),
+    ),
+  ];
+  if (r.withoutBaseline.length) lines.push(`${s(r.withoutBaseline.length, "planned function")} without a baseline, so changes cannot be seen. To record what they look like now: radiosonde accept <function>`);
+  if (r.staleExclusions) lines.push(dim(`${r.staleExclusions} of the \`excluded\` entries match no function or several. This hides nothing.`));
+  if (!r.new.length && !r.changed.length && !r.lost.length) lines.push(paint("green", "The plan fits the code."));
+  else if (r.ok) lines.push("These are hints, so the exit code is 0. Use --strict or check.failOn to fail.");
+  else lines.push(paint("red", `Failed on: ${r.failed.join(", ")}`));
+  return lines.join("\n");
+}
+
+export function accepted(r: Omit<AcceptResult, "text">): string {
+  const lines: string[] = [];
+  for (const [label, items] of [
+    ["Leave out (move to `excluded`)", r.excluded],
+    ["Keep the span and record the current code as the baseline", r.kept],
+    ["Follow to the new place", r.moved.map((m) => `${m.from} → ${m.to}`)],
+    ["Remove from the plan, because the function is gone", r.removed],
+    ["Left for you, because the entry matches several functions (add `file`)", r.unresolved],
+  ] as const)
+    if (items.length) lines.push(`${label}:`, ...list(items.map((i) => `  ${i}`)));
+  return lines.length ? lines.join("\n") : "Nothing to accept.";
 }
 
 export function report(r: InstrumentationReport): string {

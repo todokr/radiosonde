@@ -11,34 +11,42 @@ spans:
     file: src/inventory.repository.ts
     category: external_interaction
     reason: Stock update that can fail for lack of stock
+    baseline: { tokens: 42, complexity: 1, calls: [], externals: [ pg ] }
   - function: InventoryRepository.increment
     file: src/inventory.repository.ts
     category: external_interaction
     reason: Stock update that releases a reservation
+    baseline: { tokens: 33, complexity: 1, calls: [], externals: [ pg ] }
   - function: OrderRepository.findById
     file: src/order.repository.ts
     category: external_interaction
     reason: Persistence boundary
+    baseline: { tokens: 50, complexity: 2, calls: [ toOrder ], externals: [ pg ] }
   - function: OrderRepository.save
     file: src/order.repository.ts
     category: external_interaction
     reason: Persistence boundary
+    baseline: { tokens: 59, complexity: 1, calls: [ toOrder ], externals: [ pg ] }
   - function: OrderService.placeOrder
     file: src/order.service.ts
     category: business_operation
     reason: Critical business operation
+    baseline: { tokens: 82, complexity: 2, calls: [ OrderRepository.save, OrderService.releaseInventory, OrderService.reserveInventory, calculatePrice ], externals: [] }
   - function: OrderService.releaseInventory
     file: src/order.service.ts
     category: business_operation
     reason: Compensation step after a failed order
+    baseline: { tokens: 46, complexity: 1, calls: [ InventoryRepository.increment ], externals: [] }
   - function: OrderService.reserveInventory
     file: src/order.service.ts
     category: business_operation
     reason: Distinct step with external side effects
+    baseline: { tokens: 81, complexity: 3, calls: [ InventoryRepository.decrement, OrderService.releaseInventory ], externals: [] }
   - function: FakePaymentGateway.charge
     file: src/payment.gateway.ts
     category: external_interaction
     reason: Payment provider boundary
+    baseline: { tokens: 41, complexity: 2, calls: [], externals: [] }
 excluded:
   - function: createApp
     file: src/app.ts

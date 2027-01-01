@@ -1,5 +1,6 @@
 export { analyze } from "./analyzer/index.js";
 export { findHelper } from "./analyzer/project.js";
+export { accept, check, type AcceptResult, type CheckReport } from "./check.js";
 export { loadConfig, type Config } from "./config.js";
 export { createPlan, preparePlan, type PlanOptions, type Preparation } from "./planner/index.js";
 export type { Ask } from "./planner/providers.js";

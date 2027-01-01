@@ -97,7 +97,7 @@ export async function verify(root: string, config: Config, analysis: Analysis, p
   return report;
 }
 
-export function evaluate(command: string, spans: RecordedSpan[], live: ReturnType<typeof resolvePlan>["spans"], analysis: Analysis): NonNullable<VerifyReport["run"]> {
+export function evaluate(command: string, spans: RecordedSpan[], live: Omit<ReturnType<typeof resolvePlan>["spans"][number], "index">[], analysis: Analysis): NonNullable<VerifyReport["run"]> {
   const failures: string[] = [];
   const warnings: string[] = [];
   const key = (s: { trace: string }, id: string): string => `${s.trace}/${id}`;

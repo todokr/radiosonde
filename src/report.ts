@@ -23,7 +23,7 @@ export interface InstrumentationReport {
 }
 
 export function buildReport(root: string, analysis: Analysis, plan: Plan | undefined): InstrumentationReport {
-  const resolved = plan ? resolvePlan(plan, analysis) : { spans: [], excluded: new Set<string>(), problems: [] };
+  const resolved = plan ? resolvePlan(plan, analysis) : { spans: [], excluded: new Set<string>(), lost: [], problems: [] };
   const planned = new Map(resolved.spans.map((s) => [s.fn.id, s]));
   const details = new Map(plan?.spans.map((s) => [`${s.file}#${s.function}`, s]));
   const category = (id: string): Category | undefined => details.get(id)?.category;

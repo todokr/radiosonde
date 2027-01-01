@@ -1,7 +1,7 @@
 import path from "node:path";
 import { z } from "zod";
 import { readJson } from "./util.js";
-import { RadiosondeError } from "./types.js";
+import { FINDINGS, RadiosondeError } from "./types.js";
 
 const ConfigSchema = z.strictObject({
   $schema: z.string().optional(),
@@ -45,6 +45,12 @@ const ConfigSchema = z.strictObject({
       formatCommand: z.string().optional(),
       /** The project's own type check, e.g. `npx tsc --noEmit`. Changes are undone if it breaks. */
       checkCommand: z.string().optional(),
+    })
+    .prefault({}),
+  check: z
+    .strictObject({
+      /** Findings that make `radiosonde check` exit with 1. None by default: it only reports. */
+      failOn: z.array(z.enum(FINDINGS)).default([]),
     })
     .prefault({}),
   verify: z

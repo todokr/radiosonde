@@ -1,5 +1,5 @@
 import type { Config } from "../config.js";
-import { planHash, resolvePlan, spanNames } from "../plan.js";
+import { baselineOf, planHash, resolvePlan, spanNames } from "../plan.js";
 import { RadiosondeError, type Analysis, type FunctionInfo, type Plan } from "../types.js";
 import { readJson, sha, statePath, writeState } from "../util.js";
 import { isCandidate, plannerInput, type PlannerFunction } from "./input.js";
@@ -132,7 +132,11 @@ function assemble(analysis: Analysis, generator: Plan["generator"], prep: Prepar
   const byKey = new Map(analysis.functions.map((f) => [`${f.file}#${f.name}`, f]));
   const keep = <T extends { file: string; function: string; locked?: boolean }>(items: T[] = []): T[] =>
     items.filter((i) => i.locked && (!i.file || locked.has(byKey.get(`${i.file}#${i.function}`)?.id ?? "")));
-  const spans = keep(previous?.spans);
+  // A locked entry was not judged again, so it keeps what it was judged by.
+  const spans = keep(previous?.spans).map((s) => {
+    const f = byKey.get(`${s.file}#${s.function}`);
+    return s.baseline || !f ? s : { ...s, baseline: baselineOf(f) };
+  });
   const excluded = keep(previous?.excluded);
 
   const before = new Map(previous ? resolvePlan(previous, analysis).spans.map((s) => [s.fn.id, s.spanName]) : []);
@@ -144,7 +148,7 @@ function assemble(analysis: Analysis, generator: Plan["generator"], prep: Prepar
     if (!d.instrument) excluded.push(entry);
     else {
       const name = names.get(f.id)!;
-      spans.push({ function: f.name, file: f.file, ...(name !== f.name && { name }), category: d.category, reason: d.reason });
+      spans.push({ function: f.name, file: f.file, ...(name !== f.name && { name }), category: d.category, reason: d.reason, baseline: baselineOf(f) });
     }
   }
   const order = (a: { file: string; function: string }, b: { file: string; function: string }): number => a.file.localeCompare(b.file) || a.function.localeCompare(b.function);
