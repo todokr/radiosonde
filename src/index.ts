@@ -1,0 +1,10 @@
+export { analyze } from "./analyzer/index.js";
+export { findHelper } from "./analyzer/project.js";
+export { loadConfig, type Config } from "./config.js";
+export { createPlan, preparePlan, type PlanOptions, type Preparation } from "./planner/index.js";
+export type { Ask } from "./planner/providers.js";
+export { readPlan, resolvePlan, writePlan } from "./plan.js";
+export { buildReport, type InstrumentationReport } from "./report.js";
+export { formatDiff, planChanges, revertChanges, rollbackChanges, writeChanges, type ChangeSet, type FileChange } from "./transformer/index.js";
+export * from "./types.js";
+export { verify, type VerifyOptions, type VerifyReport } from "./verifier/index.js";

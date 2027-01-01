@@ -1,0 +1,117 @@
+import util from "node:util";
+import { CATEGORIES, type Analysis, type Plan } from "../types.js";
+import type { InstrumentationReport } from "../report.js";
+import type { ChangeSet } from "../transformer/index.js";
+import type { TraceNode, VerifyReport } from "../verifier/index.js";
+
+const color = process.stdout.isTTY && !process.env["NO_COLOR"];
+const paint = (style: Parameters<typeof util.styleText>[0], s: string): string => (color && typeof util.styleText === "function" ? util.styleText(style, s) : s);
+const ok = (b: boolean): string => (b ? paint("green", "✓") : paint("red", "✗"));
+const bold = (s: string): string => paint("bold", s);
+const dim = (s: string): string => paint("dim", s);
+const s = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
+const list = (items: string[], max = 15): string[] => (items.length > max ? [...items.slice(0, max), dim(`... and ${items.length - max} more (use --json for all)`)] : items);
+
+export function analysis(a: Analysis, o: { cached: boolean; all: boolean }): string {
+  const own = a.functions.filter((f) => f.unsupported !== "outside the analyzed files");
+  const edges = a.functions.flatMap((f) => f.calls);
+  const unresolved = own.reduce((n, f) => n + f.unresolvedCalls.length, 0);
+  const lines = [
+    bold(`${a.project.name}${o.cached ? dim(" (cached)") : ""}`),
+    `  ${s(a.project.files, "file")}, ${s(own.length, "function")}, ${a.project.moduleType === "esm" ? "ESM" : "CommonJS"}${a.project.framework.length ? `, uses ${a.project.framework.join(", ")}` : ""}`,
+    `  ${s(edges.length, "call")} resolved${edges.some((e) => e.confidence !== "resolved") ? ` (${edges.filter((e) => e.confidence === "inferred").length} through interfaces, ${edges.filter((e) => e.confidence === "callback").length} as callbacks)` : ""}, ${unresolved} not resolvable`,
+    "",
+  ];
+  for (const c of CATEGORIES) {
+    const fns = own.filter((f) => f.staticCategory === c && !f.unsupported);
+    if (!fns.length) continue;
+    lines.push(bold(`${c} (${fns.length})`));
+    const rows = fns.map((f) => `  ${f.name}${f.routes.length ? ` [${f.routes.join(", ")}]` : ""}${f.externals.length ? ` → ${f.externals.join(", ")}` : ""} ${dim(`${f.file}:${f.start.line}`)}`);
+    lines.push(...(o.all ? rows : list(rows, 10)));
+  }
+  const un = own.filter((f) => f.unsupported);
+  if (un.length) {
+    const why = new Map<string, number>();
+    for (const f of un) why.set(f.unsupported!, (why.get(f.unsupported!) ?? 0) + 1);
+    lines.push(bold(`cannot be instrumented (${un.length})`), ...[...why].map(([r, n]) => `  ${n} × ${r}`));
+  }
+  lines.push("", "Categories are a guess from names and structure. Next: spanwise plan");
+  return lines.join("\n");
+}
+
+export function plan(p: Plan, file: string): string {
+  const entry = (mark: string, e: { function: string; name?: string; reason: string }): string => `  ${mark} ${e.function}${e.name && e.name !== e.function ? dim(` as "${e.name}"`) : ""}\n    ${dim(e.reason)}`;
+  return [
+    bold("Spanwise Instrumentation Plan"),
+    "",
+    "Recommended spans:",
+    "",
+    ...p.spans.map((e) => entry(paint("green", "✓"), e)),
+    "",
+    "Excluded:",
+    "",
+    ...list(p.excluded.map((e) => entry("-", e)), 30),
+    "",
+    "Total:",
+    `  ${s(p.spans.length, "function")} selected`,
+    `  ${s(p.excluded.length, "function")} excluded`,
+    "",
+    `Written to ${file}. Review it, then run: spanwise apply`,
+  ].join("\n");
+}
+
+export function changes(c: ChangeSet, headline?: string): string {
+  const lines = headline ? [headline] : [];
+  for (const [label, items] of [["Add a span to", c.added], ["Rename the span of", c.renamed], ["Remove the span from", c.removed]] as const)
+    if (items.length) lines.push(`${label} ${s(items.length, "function")}:`, ...list(items.map((i) => `  ${i}`)));
+  if (c.unchanged.length) lines.push(`${s(c.unchanged.length, "function")} already instrumented.`);
+  if (c.skipped.length) lines.push("Skipped:", ...c.skipped.map((x) => `  ${x.function}\n    ${x.reason}`));
+  if (c.warnings.length) lines.push("Plan problems:", ...c.warnings.map((w) => `  ${w}`));
+  return lines.join("\n");
+}
+
+const tree = (n: TraceNode, prefix = "", last = true, root = true): string[] => {
+  const label = `${n.spanwise ? paint("cyan", n.name) : dim(n.name)}${n.count > 1 ? ` ×${n.count}` : ""}${n.ms === undefined ? "" : dim(` ${n.ms}ms`)}${n.error ? paint("red", " ERROR") : ""}`;
+  return [
+    `${prefix}${root ? "" : last ? "└─ " : "├─ "}${label}`,
+    ...n.children.flatMap((c, i) => tree(c, prefix + (root ? "" : last ? "   " : "│  "), i === n.children.length - 1, false)),
+  ];
+};
+
+export function verification(r: VerifyReport, strictMiss: boolean): string {
+  const lines = [bold("Helper"), ...r.contract.map((c) => `  ${ok(c.ok)} ${c.name}${c.detail ? `: ${c.detail}` : ""}`), ""];
+  lines.push(bold("Source"), `  ${ok(!r.source.problems.length)} ${r.source.instrumented} of ${r.source.planned} planned functions instrumented`, ...list(r.source.problems.map((p) => `    ${p}`)), "");
+  if (r.run) {
+    const { run } = r;
+    lines.push(
+      `${bold("Application")} ${dim(run.command)}`,
+      `  ${ok(!run.failures.length)} ${run.observed.length} of ${r.source.instrumented} functions produced spans, in ${s(run.traces, "trace")} (median ${run.spansPerTrace.median}, max ${run.spansPerTrace.max} per trace)`,
+      ...run.failures.map((f) => `  ${ok(false)} ${f}`),
+      ...list(run.warnings.map((w) => `  ! ${w}`)),
+      "",
+      ...run.observed.map((o) => `  ${o.spanName}  ${o.count}×, median ${o.medianMs}ms${o.errors ? paint("red", `, ${s(o.errors, "error")}`) : ""}`),
+    );
+    if (run.notObserved.length) lines.push("", `  ${strictMiss ? ok(false) : "!"} Not exercised by this run:`, ...list(run.notObserved.map((f) => `    ${f}`)));
+    if (run.examples.length) lines.push("", bold("Example traces"), ...run.examples.slice(0, 4).flatMap((t) => [...tree(t).map((l) => `  ${l}`), ""]));
+  } else lines.push("The application was not run, so no real spans were checked.", "");
+  lines.push(r.ok && !strictMiss ? paint("green", r.run ? "Verified." : "Source and helper are fine.") : paint("red", "Verification failed."));
+  return lines.join("\n");
+}
+
+export function report(r: InstrumentationReport): string {
+  const lines = [bold(`${r.project}: ${r.instrumented.length} of ${r.functions} functions have a Spanwise span`), ""];
+  for (const c of CATEGORIES) if (r.byCategory[c].functions) lines.push(`  ${c.padEnd(21)} ${r.byCategory[c].instrumented}/${r.byCategory[c].functions}`);
+  if (r.instrumented.length) lines.push("", bold("Spans"), ...r.instrumented.map((i) => `  ${i.spanName}${i.reason ? dim(`  ${i.reason}`) : ""}`));
+  if (r.manual.length) lines.push("", `${s(r.manual.length, "function")} with hand-written spans`);
+  if (r.unsupported.length) lines.push("", `${s(r.unsupported.length, "function")} that cannot be instrumented`);
+  const { drift } = r;
+  for (const [label, items] of [
+    ["New since the plan (run spanwise plan)", drift.unplanned],
+    ["Planned but not applied (run spanwise apply)", drift.missing],
+    ["Applied but not planned", drift.extra],
+    ["Plan entries without a function", drift.stale],
+  ] as const)
+    if (items.length) lines.push("", bold(label), ...list(items.map((i) => `  ${i}`)));
+  lines.push("", r.lastVerify ? `Last verification: ${r.lastVerify.ok ? "passed" : "failed"} at ${r.lastVerify.at}, ${r.lastVerify.observed} functions observed${r.lastVerify.notObserved.length ? `, ${r.lastVerify.notObserved.length} not exercised` : ""}` : "Not verified yet (run spanwise verify)");
+  return lines.join("\n");
+}
