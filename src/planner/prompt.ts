@@ -2,7 +2,7 @@ import { z } from "zod";
 import { CATEGORIES } from "../types.js";
 
 /** Bump when the prompt or the schema changes, to invalidate cached answers. */
-export const PROMPT_VERSION = "2";
+export const PROMPT_VERSION = "3";
 
 export const AnswerSchema = z.object({
   decisions: z.array(
@@ -45,6 +45,7 @@ Leave a function out when a span would be noise:
 - functions that often return at once, such as a cache or feature check (see returnsEarly), when the function they call to do the real work can have the span instead
 - small synchronous code that finishes in microseconds
 - functions called many times per request (see calledInLoop), unless each call does IO
+- recursive functions (see recursive), because every level adds a span: give the span to the function that starts the recursion, unless each level does IO worth seeing
 - trivial handlers such as health checks
 
 Aim for a trace a person can read: about 3 to 10 of these spans for a typical request. Follow calls and calledBy to judge what one request would produce, rather than judging each function in isolation.

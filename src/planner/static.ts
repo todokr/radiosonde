@@ -1,5 +1,6 @@
 import { IO_PACKAGES } from "../analyzer/classify.js";
 import type { Analysis, FunctionInfo } from "../types.js";
+import { recursiveFunctions } from "./input.js";
 import type { Decision } from "./prompt.js";
 
 /** Plans from structure and names alone. Coarser than the LLM, but free, offline and deterministic. */
@@ -17,6 +18,7 @@ export function staticDecisions(analysis: Analysis, functions: FunctionInfo[]): 
     return only && !only.inLoop ? byId.get(only.to) : undefined;
   };
 
+  const recursive = recursiveFunctions(analysis);
   for (const f of functions) {
     const loop = f.calledBy.some((c) => c.inLoop);
     const [instrument, reason] = ((): [boolean, string] => {
@@ -26,8 +28,9 @@ export function staticDecisions(analysis: Analysis, functions: FunctionInfo[]): 
         case "external_interaction":
           return f.async ? [true, `Boundary to ${f.externals.filter((e) => e !== "builtin").slice(0, 2).join(", ") || "an external system"}`] : [false, "Synchronous setup code"];
         case "business_operation":
-          return [true, "Coordinates several steps"];
+          return recursive.has(f.id) ? [false, "Recursive, so every level would add a span"] : [true, "Coordinates several steps"];
         case "domain_logic":
+          if (recursive.has(f.id)) return [false, "Recursive, so every level would add a span"];
           return f.complexity >= 8 && !loop ? [true, "Complex business rule"] : [false, loop ? "Called in a loop" : "Fast synchronous logic"];
         default:
           return [false, "Utility function"];
