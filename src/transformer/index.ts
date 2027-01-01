@@ -5,11 +5,11 @@ import ts from "typescript";
 import { createTwoFilesPatch } from "diff";
 import { analyze, isEsmFile, type FunctionOrder } from "../analyzer/index.js";
 import { existingHelper, loadProject, RUNTIME_BASENAME, RUNTIME_MARKER, type ProjectFiles } from "../analyzer/project.js";
-import { functionNodes, isRuntimeSpecifier, originalTokens, parse, type FunctionNode } from "../analyzer/wrapper.js";
+import { findRuntimeImport, findWrapper, functionNodes, isRuntimeSpecifier, originalTokens, parse, type FunctionNode } from "../analyzer/wrapper.js";
 import type { Config } from "../config.js";
 import { resolvePlan } from "../plan.js";
 import { SpanwiseError, type Analysis, type FunctionInfo, type Plan } from "../types.js";
-import { toPosix, writeAtomic } from "../util.js";
+import { readJson, sha, statePath, toPosix, writeAtomic, writeState } from "../util.js";
 import { unwrapFunctions, wrapFunctions, type WrapForm, type WrapTarget } from "./edit.js";
 import { importCycles, wrapForm } from "./form.js";
 import { runtimeSource, type RuntimeFormat } from "./runtime.js";
@@ -21,6 +21,8 @@ export interface FileChange {
   before?: string;
   /** `undefined` when the file is deleted. */
   after?: string;
+  /** `after` is the saved original, which needs no formatting. */
+  restored?: true;
 }
 
 export interface ChangeSet {
@@ -199,13 +201,43 @@ function compute(ws: Workspace, desired: Map<string, Desired>, config: Config): 
         module: usesImportSyntax(sf2, project) ? "import" : "require",
       });
     }
+    const kept = fns.length - drop.size + wrap.size;
+    const original = kept ? undefined : savedOriginal(root, file, before);
+    if (original !== undefined) after = original;
     assertOnlyWrapped(file, sf, after);
-    if (after !== before) changes.push({ file, before, after });
+    if (after !== before) changes.push({ file, before, after, ...(original !== undefined && { restored: true as const }) });
   }
 
   changes.push(...runtimeChanges(ws, runtime, config));
   changes.sort((a, b) => a.file.localeCompare(b.file));
   return { root, changes, added, removed, renamed, unchanged, forms };
+}
+
+/**
+ * A formatter may lay out code differently while it is wrapped, and removing the wrapper does not
+ * bring the old layout back. So `apply` keeps the original, valid as long as the file is untouched.
+ */
+type Originals = Record<string, { hash: string; text: string }>;
+const ORIGINALS = "originals.json";
+
+const savedOriginal = (root: string, file: string, now: string): string | undefined => {
+  const saved = readJson<Originals>(statePath(root, ORIGINALS))?.[file];
+  return saved?.hash === sha(now) ? saved.text : undefined;
+};
+
+/** Call after the changes were written and formatted. */
+export function saveOriginals(set: ChangeSet): void {
+  const saved = readJson<Originals>(statePath(set.root, ORIGINALS)) ?? {};
+  for (const { file, before, after } of set.changes) {
+    const previous = saved[file];
+    delete saved[file];
+    if (before === undefined || after === undefined) continue;
+    const clean = (text: string): boolean => !findRuntimeImport(parse(file, text));
+    const original = clean(before) ? before : previous?.hash === sha(before) ? previous.text : undefined;
+    const now = fs.readFileSync(path.join(set.root, file), "utf8");
+    if (original !== undefined && !clean(now)) saved[file] = { hash: sha(now), text: original };
+  }
+  writeState(set.root, ORIGINALS, JSON.stringify(saved));
 }
 
 /** Last line of defense: whatever the edits did, the original code must still be there, token for token. */
@@ -289,17 +321,22 @@ const extensionOf = (own: string[]): ImportExtension | undefined => {
   return best[1] ? best[0] : undefined;
 };
 
-/** The helper as the `paths` in tsconfig.json name it, e.g. `~/spanwise-runtime`, with the prefix of that alias. */
-function helperAliases(project: ProjectFiles, runtime: string): { alias: string; prefix: string }[] {
+/** The helper as the `paths` in tsconfig.json name it, e.g. `~/spanwise-runtime`, and which imports use that alias. */
+function helperAliases(project: ProjectFiles, runtime: string): { alias: string; covers: (specifier: string) => boolean }[] {
   const { options } = project;
   const base = options.baseUrl ?? (options as { pathsBasePath?: string }).pathsBasePath ?? project.root;
   const target = toPosix(runtime).replace(/\.[jt]s$/, "");
-  return Object.entries(options.paths ?? {}).flatMap(([pattern, to]) => {
+  const patterns = { ...(options.baseUrl && { "*": ["*"] }), ...options.paths };
+  return Object.entries(patterns).flatMap(([pattern, to]) => {
     const [prefix, suffix] = pattern.split("*");
-    if (!prefix || suffix !== "") return [];
+    if (prefix === undefined || suffix !== "") return [];
     return to.flatMap((t) => {
       const dir = toPosix(path.resolve(base, t.replace(/\*$/, "x"))).slice(0, -1);
-      return t.endsWith("*") && target.startsWith(dir) ? [{ alias: prefix + target.slice(dir.length), prefix }] : [];
+      if (!t.endsWith("*") || !target.startsWith(dir)) return [];
+      // `"*"` also matches packages, so look whether the first segment is in that directory.
+      const entries = prefix ? undefined : new Set((fs.existsSync(dir) ? fs.readdirSync(dir) : []).map((e) => e.replace(/\.[cm]?[jt]sx?$/, "")));
+      const covers = (s: string): boolean => !s.startsWith(".") && s.startsWith(prefix) && (!entries || entries.has(s.split("/")[0]!.replace(/\.[cm]?[jt]sx?$/, "")));
+      return [{ alias: prefix + target.slice(dir.length), covers }];
     });
   });
 }
@@ -307,14 +344,13 @@ function helperAliases(project: ProjectFiles, runtime: string): { alias: string;
 function importStyle(ws: Workspace, runtime: string): ImportStyle {
   const { project } = ws;
   const all = project.files.flatMap((f) => specifiers(ws.source(f)));
-  const uses = (prefix: string): number => all.filter((s) => s.startsWith(prefix)).length;
   const best = helperAliases(project, runtime)
-    .map((a) => ({ ...a, uses: uses(a.prefix) }))
+    .map((a) => ({ ...a, uses: all.filter(a.covers).length }))
     .sort((a, b) => b.uses - a.uses)[0];
   const alias = best?.uses ? best : undefined;
   const node = project.options.moduleResolution === ts.ModuleResolutionKind.NodeNext || project.options.moduleResolution === ts.ModuleResolutionKind.Node16;
   const relative = all.filter((s) => s.startsWith("."));
-  const extension = extensionOf([...relative, ...(alias ? all.filter((s) => s.startsWith(alias.prefix)) : [])]);
+  const extension = extensionOf([...relative, ...(alias ? all.filter(alias.covers) : [])]);
   return {
     extension: extension ?? (project.pkg.type === "module" && (node || !project.tsconfigPath) ? ".js" : ""),
     ...(alias && { alias: alias.alias }),
@@ -419,7 +455,8 @@ const fullyAnnotated = (fn: FunctionNode): boolean => !!fn.type && fn.parameters
 
 /** Call signature that the rest of the code sees: that of the variable, or of the function itself. */
 function signature(checker: ts.TypeChecker, node: FunctionNode): string {
-  let n: ts.Node = node;
+  const wrapper = findWrapper(node);
+  let n: ts.Node = wrapper?.form === "sibling" ? wrapper.call : node;
   while (ts.isCallExpression(n.parent) || ts.isParenthesizedExpression(n.parent)) n = n.parent;
   const variable = ts.isVariableDeclaration(n.parent) ? n.parent.name : undefined;
   const sig = variable ? checker.getTypeAtLocation(variable).getCallSignatures()[0] : checker.getSignatureFromDeclaration(node);

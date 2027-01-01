@@ -76,11 +76,46 @@ export type Wrapper = { spanName: string; call: ts.CallExpression } & (
       /** The `return withSpan(...)` statement; absent for concise arrow bodies. */
       statement?: ts.ReturnStatement;
     }
-  /** `const f = traced("f", () => { ... })` */
+  /** `{ f: traced("f", () => { ... }) }` */
   | { form: "outer" }
-  /** `const f = traced("f", function f() { ... })`, which was `function f() { ... }` */
-  | { form: "declaration"; statement: ts.VariableStatement }
+  /** `function fImpl() { ... }` followed by `const f = traced("f", fImpl);` */
+  | { form: "sibling"; statement: ts.VariableStatement; renamed: RenamedFunction; name: string }
 );
+
+/** The statement that holds a named function, and the identifier that names it. */
+export interface RenamedFunction {
+  statement: ts.FunctionDeclaration | ts.VariableStatement;
+  name: ts.Identifier;
+}
+
+/** `function f() {}` or `const f = () => {}`, where the function is the whole statement. */
+export function namedStatement(fn: FunctionNode): RenamedFunction | undefined {
+  if (ts.isFunctionDeclaration(fn)) return fn.name && { statement: fn, name: fn.name };
+  const d = fn.parent;
+  if (!d || !ts.isVariableDeclaration(d) || d.initializer !== fn || !ts.isIdentifier(d.name)) return undefined;
+  const list = d.parent;
+  return ts.isVariableDeclarationList(list) && list.declarations.length === 1 && list.flags & ts.NodeFlags.Const && ts.isVariableStatement(list.parent)
+    ? { statement: list.parent, name: d.name }
+    : undefined;
+}
+
+const IMPL = /^(.+)Impl\d*$/;
+
+function findSibling(fn: FunctionNode): Wrapper | undefined {
+  const renamed = namedStatement(fn);
+  const name = renamed && IMPL.exec(renamed.name.text)?.[1];
+  const parent = renamed?.statement.parent as ts.Node | undefined;
+  if (!name || !parent || !(ts.isSourceFile(parent) || ts.isBlock(parent))) return undefined;
+  for (const statement of parent.statements) {
+    if (!ts.isVariableStatement(statement) || statement.declarationList.declarations.length !== 1) continue;
+    const d = statement.declarationList.declarations[0]!;
+    if (!ts.isIdentifier(d.name) || d.name.text !== name || !d.initializer || helperCalled(d.initializer) !== "traced") continue;
+    const call = d.initializer as ts.CallExpression;
+    const [span, impl] = call.arguments;
+    if (span && ts.isStringLiteralLike(span) && impl && ts.isIdentifier(impl) && impl.text === renamed.name.text) return { form: "sibling", spanName: span.text, call, statement, renamed, name };
+  }
+  return undefined;
+}
 
 /** Index of the first statement after the directive prologue ("use strict"). */
 export const prologueLength = (body: ts.Block): number => {
@@ -95,13 +130,11 @@ export function findWrapper(fn: FunctionNode): Wrapper | undefined {
     const call = p as ts.CallExpression;
     const [name, inner] = call.arguments;
     if (!name || !ts.isStringLiteralLike(name) || inner !== fn) return undefined;
-    const d = call.parent;
-    const statement = d.parent?.parent;
-    return ts.isFunctionExpression(fn) && fn.name && ts.isVariableDeclaration(d) && d.name.getText() === fn.name.text && ts.isVariableStatement(statement)
-      ? { form: "declaration", spanName: name.text, call, statement }
-      : { form: "outer", spanName: name.text, call };
+    return { form: "outer", spanName: name.text, call };
   }
   if (!fn.body || !findRuntimeImport(fn.getSourceFile())) return undefined;
+  const sibling = findSibling(fn);
+  if (sibling) return sibling;
   let expr: ts.Expression | undefined;
   let statement: ts.ReturnStatement | undefined;
   if (ts.isBlock(fn.body)) {
@@ -143,17 +176,22 @@ const leafTokens = (node: ts.Node, sf: ts.SourceFile, out: string[]): void => {
 export function originalTokens(root: FunctionNode | ts.SourceFile, sf: ts.SourceFile): string[] {
   const out: string[] = [];
   const runtimeImport = findRuntimeImport(sf)?.statement;
-  const visit = (node: ts.Node): void => {
-    if (node === runtimeImport) return;
-    if (ts.isVariableStatement(node)) {
-      const init = node.declarationList.declarations[0]?.initializer;
-      const fn = init && ts.isCallExpression(init) ? init.arguments[1] : undefined;
-      if (fn && ts.isFunctionExpression(fn) && findWrapper(fn)?.form === "declaration") {
-        for (const m of node.modifiers ?? []) visit(m);
-        visit(fn);
-        return;
-      }
+  const added = new Set<ts.Node>();
+  const renames = new Map<ts.Node, string>();
+  const modifiers = new Map<ts.Node, ts.VariableStatement>();
+  if (runtimeImport)
+    for (const fn of functionNodes(sf)) {
+      const w = findWrapper(fn);
+      if (w?.form !== "sibling") continue;
+      added.add(w.statement);
+      renames.set(w.renamed.name, w.name);
+      modifiers.set(w.renamed.statement, w.statement);
     }
+  const visit = (node: ts.Node): void => {
+    if (node === runtimeImport || added.has(node)) return;
+    const name = renames.get(node);
+    if (name !== undefined) return void out.push(name);
+    for (const m of modifiers.get(node)?.modifiers ?? []) visit(m);
     if (helperCalled(node) === "traced") {
       const fn = (node as ts.CallExpression).arguments[1];
       if (fn && isFunctionNode(fn)) return visit(fn);

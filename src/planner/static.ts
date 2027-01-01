@@ -1,3 +1,4 @@
+import { IO_PACKAGES } from "../analyzer/classify.js";
 import type { Analysis, FunctionInfo } from "../types.js";
 import type { Decision } from "./prompt.js";
 
@@ -7,10 +8,13 @@ export function staticDecisions(analysis: Analysis, functions: FunctionInfo[]): 
   const chosen = new Map<string, Decision>();
   /** The one function that does all the work of `f`. */
   const delegates = (f: FunctionInfo): FunctionInfo | undefined => {
-    const [only, ...others] = f.calls;
-    return only && !others.length && !only.inLoop && only.confidence !== "callback" && f.complexity <= 2 && !f.externals.length && !f.unresolvedCalls.length
-      ? byId.get(only.to)
-      : undefined;
+    const calls = f.calls.filter((c) => c.confidence !== "callback");
+    // What is awaited takes the time. Mapping or validating around it does not count.
+    const waits = calls.filter((c) => byId.get(c.to)?.async || byId.get(c.to)?.staticCategory === "external_interaction");
+    const one = f.async && f.awaits <= 1 && waits.length === 1 && f.complexity <= 4 && !f.externals.some((e) => IO_PACKAGES.test(e));
+    const simple = f.calls.length === 1 && calls.length === 1 && f.complexity <= 2 && !f.externals.length && !f.unresolvedCalls.length;
+    const only = one ? waits[0]! : simple ? calls[0]! : undefined;
+    return only && !only.inLoop ? byId.get(only.to) : undefined;
   };
 
   for (const f of functions) {

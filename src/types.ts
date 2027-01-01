@@ -47,6 +47,8 @@ export interface FunctionInfo {
   complexity: number;
   /** A condition near the top returns before any work is awaited, so many calls may do nothing. */
   returnsEarly: boolean;
+  /** Number of `await`s, without nested functions. */
+  awaits: number;
   decorators: string[];
   /** Routes the function is registered for, e.g. `POST /orders`. */
   routes: string[];

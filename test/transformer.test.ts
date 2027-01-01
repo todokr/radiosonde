@@ -62,7 +62,7 @@ describe("wrapping", () => {
     const root = ts("import path from 'node:path'\nexport const f = () => {\n  return path.sep\n}\n");
     apply(root, ["f"]);
     expect(read(root, "src/a.ts")).toBe(
-      "import path from 'node:path'\nimport { traced } from './spanwise-runtime.js'\nexport const f = traced('f', () => {\n  return path.sep\n})\n",
+      "import path from 'node:path'\nimport { traced } from './spanwise-runtime.js'\nconst fImpl = () => {\n  return path.sep\n}\nexport const f = traced('f', fImpl)\n",
     );
   });
 
@@ -115,8 +115,9 @@ describe("the form of the wrapper", () => {
     expect(read(root, "src/a.ts")).toBe(source);
     return after;
   };
-  it("touches only the first and the last line where that is safe", () => {
-    expect(form("/** Doc. */\nexport async function f<T>(a: T) {\n  return a;\n}\n")).toContain('/** Doc. */\nexport const f = traced("f", async function f<T>(a: T) {\n  return a;\n});\n');
+  it("leaves the body alone where that is safe", () => {
+    expect(form("/** Doc. */\nexport async function f<T>(a: T) {\n  return a;\n}\n")).toContain('/** Doc. */\nasync function fImpl<T>(a: T) {\n  return a;\n}\nexport const f = traced("f", fImpl);\n');
+    expect(form("const fImpl = 1;\nexport const f = (\n  a: number,\n): number => {\n  return a + fImpl;\n}; // end\n")).toContain('const fImpl2 = (\n  a: number,\n): number => {\n  return a + fImpl;\n};\nexport const f = traced("f", fImpl2); // end\n');
     expect(form("export const o = {\n  f: async () => {\n    return 1;\n  },\n};\n", "o.f")).toContain('  f: traced("o.f", async () => {\n    return 1;\n  }),\n');
   });
   it("keeps a declaration that is used before its line, or as a class", () => {
@@ -179,9 +180,9 @@ describe("the helper", () => {
     });
     apply(bundler, ["f"]);
     expect(read(bundler, "src/lib/a.ts")).toContain('from "../spanwise-runtime";');
-    const aliased = (first: string, runtime?: object) => {
+    const aliased = (first: string, runtime?: object, paths: object = { "~/*": ["./app/*"] }) => {
       const root = project({
-        "tsconfig.json": JSON.stringify({ compilerOptions: { module: "ESNext", moduleResolution: "Bundler", strict: true, noEmit: true, types: ["node"], paths: { "~/*": ["./app/*"] } }, include: ["app"] }),
+        "tsconfig.json": JSON.stringify({ compilerOptions: { module: "ESNext", moduleResolution: "Bundler", strict: true, noEmit: true, types: ["node"], paths }, include: ["app"] }),
         "app/x/y/a.ts": `${first}\nexport const f = () => b;\n`,
         "app/x/c.ts": 'import { b } from "../b";\nexport const c = b;\n',
         "app/b.ts": "export const b = 1;\n",
@@ -191,6 +192,8 @@ describe("the helper", () => {
       return /from "(.*spanwise-runtime.*)"/.exec(read(root, "app/x/y/a.ts"))![1];
     };
     expect(aliased('import { b } from "~/b";')).toBe("~/spanwise-runtime");
+    expect(aliased('import { b } from "b";', {}, { "*": ["./app/*"] })).toBe("spanwise-runtime");
+    expect(aliased('import { b } from "../../b";\nimport "node:fs";\nimport "typescript";', {}, { "*": ["./app/*"] })).toBe("../../spanwise-runtime");
     expect(aliased('import { b } from "../../b";')).toBe("../../spanwise-runtime");
     expect(aliased('import { b } from "../../b";', { importPath: "~/spanwise-runtime" })).toBe("~/spanwise-runtime");
     const strip = ts('import { b } from "./b.ts";\nexport const f = () => b;\n', { "src/b.ts": "export const b = 1;\n", "tsconfig.json": TSCONFIG.replace('"strict":true', '"strict":true,"allowImportingTsExtensions":true,"noEmit":true') });

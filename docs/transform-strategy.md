@@ -24,17 +24,18 @@ PRD 8章の「変換方式は実装初期に検証する」に対する記録で
 差分が小さい順に、安全に使える形を関数ごとに選びます。
 
 ```ts
-// 1. 関数の値をそのまま包む（アロー関数、関数式）
-export const findOrder = traced("orders.findOrder", async (id: string) => {
+// 1. 名前を変えて、次の行で包む（関数宣言と、const に入れた関数）
+async function placeOrderImpl(input: Input) {
   // 元の本体
-});
+}
+export const placeOrder = traced("orders.placeOrder", placeOrderImpl);
 
-// 2. 関数宣言を const に変えて包む
-export const placeOrder = traced("orders.placeOrder", async function placeOrder(input: Input) {
+// 2. 関数の値をそのまま包む（オブジェクトのプロパティ、ほかの関数に渡す関数）
+export const loader = withAuth(traced("orders.loader", async ({ user }) => {
   // 元の本体
-});
+}));
 
-// 3. 本体を包む（メソッドと、2 が使えない関数宣言）
+// 3. 本体を包む（メソッドと、1 が使えない関数宣言）
 async save(order: NewOrder): Promise<Order> {
   return withSpan("OrderRepository.save", async (): Promise<Order> => {
     // 元の本体。1 段深く字下げされる
@@ -42,9 +43,9 @@ async save(order: NewOrder): Promise<Order> {
 }
 ```
 
-1 と 2 は最初と最後の行しか変わりません。3 は本体の全行で字下げが変わるため、ほかの形が使えないときだけ選びます。
+1 は関数の中に手を加えないので、formatter をかけても本体は動きません。2 は最初と最後の行だけが変わりますが、引数が複数行だと formatter が全体を字下げすることがあります。3 は本体の全行で字下げが変わるため、ほかの形が使えないときだけ選びます。
 
-関数宣言は宣言より前の行からも呼べますが、`const` は呼べません。次のどれかに当てはまる宣言は 3 で包みます。
+1 の形にすると関数宣言は `const` になります。関数宣言は宣言より前の行からも呼べますが、`const` は呼べません。次のどれかに当てはまる宣言は 3 で包みます。
 
 - モジュールの読み込み中に、宣言より前のコードから呼ばれうる
 - 循環 import に含まれるファイルにある

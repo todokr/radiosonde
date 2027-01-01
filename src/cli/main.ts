@@ -12,7 +12,7 @@ import { answerJsonSchema, SYSTEM } from "../planner/prompt.js";
 import { readAnswers } from "../planner/providers.js";
 import { isEdited, readPlan, writePlan } from "../plan.js";
 import { buildReport } from "../report.js";
-import { formatDiff, planChanges, revertChanges, rollbackChanges, writeChanges, type ChangeSet } from "../transformer/index.js";
+import { formatDiff, planChanges, revertChanges, rollbackChanges, saveOriginals, writeChanges, type ChangeSet } from "../transformer/index.js";
 import { SpanwiseError, type Plan } from "../types.js";
 import { verify } from "../verifier/index.js";
 import * as print from "./print.js";
@@ -129,7 +129,7 @@ const runCheck = (root: string, command: string): string | undefined => {
 /** Runs the formatter on the files that exist after the change. Returns its output when it fails. */
 function runFormat(set: ChangeSet, command: string): string | undefined {
   const quote = (f: string): string => (process.platform === "win32" ? `"${f}"` : `'${f.replace(/'/g, "'\\''")}'`);
-  const files = set.changes.filter((c) => c.after !== undefined).map((c) => quote(c.file));
+  const files = set.changes.filter((c) => c.after !== undefined && !c.restored).map((c) => quote(c.file));
   // In parts, because a command line has a maximum length.
   for (let i = 0; i < files.length; i += 200) {
     const failure = runCheck(set.root, `${command} ${files.slice(i, i + 200).join(" ")}`);
@@ -170,6 +170,7 @@ async function carryOut(o: Common & { yes?: boolean; dryRun?: boolean; whitespac
     }
   }
   if (failure) throw new SpanwiseError(`\`${failure.command}\` fails with the changes, so they were undone.\n${failure.output}`);
+  if (format) saveOriginals(set);
   if (o.json) console.log(JSON.stringify({ ...summarize(), applied: true }, null, 2));
   else console.log(`Done. ${set.changes.length} file${set.changes.length > 1 ? "s" : ""} changed.`);
 }

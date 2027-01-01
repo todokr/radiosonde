@@ -93,7 +93,7 @@ export function verification(r: VerifyReport, strictMiss: boolean): string {
             `  ${run.clientSpans.outside ? "!" : ok(true)} ${run.clientSpans.outside} of ${s(run.clientSpans.total, "database or API span")} (${Math.round((run.clientSpans.outside / run.clientSpans.total) * 100)}%) had no Spanwise span above them`,
             ...run.clientSpans.top.map((t) => `      ${t.name}  ${t.count}×`),
           ]
-        : []),
+        : ["  ! No database or API span was recorded, so their coverage is unknown. The application may not load such instrumentation here, or gives it its own tracer provider"]),
       "",
       ...run.observed.map((o) => `  ${o.spanName}  ${o.count}×, median ${o.medianMs}ms${o.errors ? paint("red", `, ${s(o.errors, "error")}`) : ""}`),
     );

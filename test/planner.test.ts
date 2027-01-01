@@ -86,7 +86,8 @@ describe("plan", () => {
   it("plans without an LLM", async () => {
     const { config, analysis } = setup('{"llm":{"provider":"static"}}');
     const plan = await createPlan(analysis, config, preparePlan(analysis, config));
-    expect(plan.spans.map((s) => s.function)).toEqual(["charge", "checkout"]);
+    // `checkout` only waits for `charge`.
+    expect(plan.spans.map((s) => s.function)).toEqual(["charge"]);
   });
   it("drops spans that would repeat another one or stay empty", async () => {
     const root = project({
@@ -108,12 +109,18 @@ export async function handle(req: { id: string }) {
   return { r };
 }
 `,
+      // The service only maps what the repository returns.
+      "src/flag.repository.ts": "export async function listFlags() { return (await fetch('/f')).json() as Promise<string[]>; }\n",
+      "src/flag.service.ts": `import { listFlags } from "./flag.repository.js";
+const toFlag = (s: string) => ({ s });
+export async function flags() { const rows = await listFlags(); return rows.map(toFlag).filter((f) => f.s); }
+`,
     });
     const config = loadConfig(root);
     const analysis = analysisOf(root);
     const plan = await createPlan(analysis, config, preparePlan(analysis, config));
-    expect(plan.spans.map((s) => s.function)).toEqual(["cached", "save", "place"]);
-    expect(plan.excluded.map((s) => s.reason)).toEqual(["Only delegates to place", "Only delegates to cached"]);
+    expect(plan.spans.map((s) => s.function)).toEqual(["listFlags", "cached", "save", "place"]);
+    expect(plan.excluded.map((s) => s.reason)).toEqual(["Only delegates to listFlags", "Utility function", "Only delegates to place", "Only delegates to cached"]);
     expect(analysis.functions.filter((f) => f.returnsEarly).map((f) => f.name)).toEqual(["refresh"]);
   });
   it("keeps the names an earlier plan gave out", async () => {

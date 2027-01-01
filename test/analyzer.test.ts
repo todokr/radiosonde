@@ -124,7 +124,7 @@ export function onClick() { window.scrollTo(0, 0); }
     expect(names.get("app/items/list.tsx#loader")).toBe("items.list.loader");
   });
   it("names a function the same whatever else is instrumented", () => {
-    const all = analysisOf(project({ "tsconfig.json": TSCONFIG, "src/create-order.ts": "export const createOrder = () => 1;\n", "src/index.ts": "export const main = () => 1;\n", "src/a/repo.ts": "export const find = () => 1;\nexport class Repo { find() {} }\n", "src/b/repo.ts": "export const find = () => 1;\nexport class Repo { find() {} }\n", "src/x/a/repo.ts": "export const find = () => 1;\n" })).functions;
+    const all = analysisOf(project({ "tsconfig.json": TSCONFIG, "src/create-order.ts": "export const createOrder = () => 1;\n", "src/index.ts": "export const main = () => 1;\n", "src/a/repo.ts": "export const find = () => 1;\nexport class Repo { find() {} }\n", "src/b/repo.ts": "export const find = () => 1;\nexport class Repo { find() {} }\n", "src/x/a/repo.ts": "export const find = () => 1;\n", "src/assets/_components/remove-button.ts": "export const action = () => 1;\n", "src/_login.ts": "export const loader = () => 1;\n" })).functions;
     expect(Object.fromEntries(spanNames(all))).toEqual({
       "src/create-order.ts#createOrder": "createOrder",
       "src/index.ts#main": "main",
@@ -132,6 +132,8 @@ export function onClick() { window.scrollTo(0, 0); }
       "src/a/repo.ts#Repo.find": "a.repo.Repo.find",
       "src/b/repo.ts#find": "b.repo.find",
       "src/b/repo.ts#Repo.find": "b.repo.Repo.find",
+      "src/_login.ts#loader": "login.loader",
+      "src/assets/_components/remove-button.ts#action": "assets.remove-button.action",
       "src/x/a/repo.ts#find": "x.a.repo.find",
     });
     const find = all.filter((f) => f.id === "src/b/repo.ts#find");

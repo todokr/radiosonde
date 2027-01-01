@@ -95,6 +95,12 @@ export function resolvePlan(plan: Plan, analysis: Analysis): ResolvedPlan {
 const GENERIC = new Set(["src", "app", "lib", "source", "server", "packages", "routes", "index", "route", "page"]);
 
 const pathSegments = (f: FunctionInfo): string[] => f.file.replace(/\.[cm]?[jt]sx?$/, "").replace(/\.server$/, "").split("/");
+/** `_components` and the like only group files. A file keeps its name without the underscore. */
+const tellingSegments = (all: string[]): string[] =>
+  all.flatMap((s, i) => {
+    const name = i === all.length - 1 ? s.replace(/^_+/, "") : s;
+    return !name || name.startsWith("_") || GENERIC.has(name) ? [] : [name];
+  });
 const plain = (s: string): string => s.replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
 
 /**
@@ -103,7 +109,7 @@ const plain = (s: string): string => s.replace(/[^\p{L}\p{N}]/gu, "").toLowerCas
  */
 function nameCandidates(f: FunctionInfo): string[] {
   const all = pathSegments(f);
-  const telling = all.filter((s) => !GENERIC.has(s));
+  const telling = tellingSegments(all);
   const qualified = f.kind === "route_handler" || f.name.includes(".");
   // `create-order.ts#createOrder` needs no `create-order.` in front.
   const near = plain(telling.at(-1) ?? "") === plain(f.name) ? telling.slice(0, -1) : telling;
