@@ -7,5 +7,7 @@ export type { Ask } from "./planner/providers.js";
 export { readPlan, resolvePlan, writePlan } from "./plan.js";
 export { buildReport, type InstrumentationReport } from "./report.js";
 export { formatDiff, planChanges, revertChanges, rollbackChanges, writeChanges, type ChangeSet, type FileChange } from "./transformer/index.js";
+export { tune, type Suggestion, type TuneOptions, type TuneReport } from "./tuner/index.js";
+export { readTraces } from "./tuner/traces.js";
 export * from "./types.js";
 export { verify, type VerifyOptions, type VerifyReport } from "./verifier/index.js";

@@ -38,3 +38,11 @@ export const writeAtomic = (file: string, content: string): void => {
   fs.writeFileSync(tmp, content, mode === undefined ? {} : { mode });
   fs.renameSync(tmp, file);
 };
+
+export const tally = (items: string[]): Map<string, number> => {
+  const m = new Map<string, number>();
+  for (const i of items) m.set(i, (m.get(i) ?? 0) + 1);
+  return m;
+};
+export const median = (ns: number[]): number => [...ns].sort((a, b) => a - b)[Math.floor(ns.length / 2)] ?? 0;
+export const round = (n: number): number => Math.round(n * 100) / 100;

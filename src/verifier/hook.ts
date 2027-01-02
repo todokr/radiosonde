@@ -20,6 +20,7 @@ if (out && root) {
     name: s.name,
     scope: s.instrumentationScope.name,
     ...((s.kind === SpanKind.CLIENT || "db.system" in s.attributes || "db.system.name" in s.attributes) && { client: true as const }),
+    ...((s.kind === SpanKind.SERVER || s.kind === SpanKind.CONSUMER) && { server: true as const }),
   });
   const processor: SpanProcessor = {
     onStart: (s: Span) => write({ event: "start", ...common(s as unknown as ReadableSpan) }),
