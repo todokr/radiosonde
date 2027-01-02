@@ -3,6 +3,7 @@ import type { AcceptResult, CheckReport } from "../check.js";
 import { CATEGORIES, type Analysis, type Plan } from "../types.js";
 import type { InstrumentationReport } from "../report.js";
 import type { TuneReport } from "../tuner/index.js";
+import type { UntestedReport } from "../untested.js";
 import type { ChangeSet } from "../transformer/index.js";
 import type { TraceNode, VerifyReport } from "../verifier/index.js";
 
@@ -176,5 +177,30 @@ export function tuning(r: TuneReport, written?: string): string {
   if (!r.suggestions.length) lines.push("Nothing to change in the plan.");
   else if (written) lines.push(`Written to ${written}. Next: radiosonde apply, then record again to see the effect.`);
   else lines.push("Nothing was changed. `radiosonde tune --write` puts all of this into the plan, `radiosonde tune --write <name>` only that one.");
+  return lines.join("\n");
+}
+
+export function untested(r: UntestedReport, recorded?: { command: string; at: string }): string {
+  type Item = UntestedReport["untested"][number];
+  const name = (x: { spanName: string; file: string; line: number }): string => `${x.spanName}  ${dim(`${x.file}:${x.line}`)}`;
+  const few = (names: string[]): string => `${names.slice(0, 3).join(", ")}${names.length > 3 ? `, and ${names.length - 3} more` : ""}`;
+  const share = (x: Item): string => `in ${s(x.traces, "trace")} of ${r.usage.traces}${x.failures ? `, failed ${x.failures}×` : ""}`;
+  const entry = (x: Item, indent = "  "): string[] => [
+    `${indent}${name(x)}`,
+    `${indent}  ${share(x)}${x.via.length ? `, from ${few(x.via)}` : ""}`,
+    ...(x.testedCallers.length ? [dim(`${indent}  The tests run ${few(x.testedCallers)}, but not the case that leads here`)] : []),
+    ...r.untested.filter((y) => y.under === x.spanName).flatMap((y) => entry(y, `${indent}  `)),
+  ];
+  const lines = [bold(`The tests run ${r.tests.functions} of the ${s(r.usage.functions, "function")} seen in real use`), dim(`  ${s(r.usage.traces, "trace")} of real use, ${r.tests.traces} of the tests${recorded ? ` (${recorded.command}, ${recorded.at})` : ""}`)];
+  if (r.untested.length) lines.push("", `${bold(`Used, but not run by the tests (${r.untested.length})`)}`, ...list(r.untested.filter((x) => !x.under).map((x) => entry(x).join("\n"))));
+  if (r.untestedFailures.length)
+    lines.push("", bold(`Fails in real use, but never in the tests (${r.untestedFailures.length})`), ...list(r.untestedFailures.map((x) => `  ${name(x)}\n    failed ${x.failures} of ${s(x.calls, "time")}${x.via.length ? `, from ${few(x.via)}` : ""}`)));
+  for (const [label, items] of [
+    ["Not in the tests, but the source has no span there (run radiosonde apply, then record the tests again)", r.notInstrumented],
+    ["Left out, because several functions use the span name", r.ambiguous],
+    ["Left out, because the plan does not have the span", r.unknown],
+  ] as const)
+    if (items.length) lines.push("", `${label}:`, ...list(items.map((i) => `  ${i}`), 5));
+  lines.push("", !r.untested.length && !r.untestedFailures.length ? "Among functions with a span, nothing used is missing from the tests." : "Only functions with a span are compared. A function that ran may still have untested cases.");
   return lines.join("\n");
 }
