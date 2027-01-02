@@ -3,7 +3,7 @@ import path from "node:path";
 import type { Config } from "../config.js";
 import { resolvePlan } from "../plan.js";
 import type { Analysis, Plan } from "../types.js";
-import { statePath, writeState } from "../util.js";
+import { median, round, statePath, tally, writeState } from "../util.js";
 import { checkContract, type Check } from "./contract.js";
 import type { RecordedSpan } from "./records.js";
 import { runAndRecord } from "./run.js";
@@ -50,7 +50,11 @@ export interface VerifyOptions {
   verbose?: boolean;
 }
 
-const NOISE_PER_TRACE = 20;
+/** More spans of one function than this in one trace make it hard to read. */
+export const NOISE_PER_TRACE = 20;
+
+/** Spans of the last `verify` run, one JSON object per line. `radiosonde tune` reads them. */
+export const SPANS_FILE = "spans.ndjson";
 
 export async function verify(root: string, config: Config, analysis: Analysis, plan: Plan, helper: string | undefined, opts: VerifyOptions): Promise<VerifyReport> {
   const resolved = resolvePlan(plan, analysis);
@@ -89,6 +93,7 @@ export async function verify(root: string, config: Config, analysis: Analysis, p
       logFile: statePath(root, "verify.log"),
       ...(opts.verbose && { verbose: true }),
     });
+    writeState(root, SPANS_FILE, result.spans.map((s) => `${JSON.stringify(s)}\n`).join(""));
     report.run = evaluate(opts.command, result.spans, live, analysis);
     if (result.failure) report.run.failures.unshift(`${result.failure}. Output: ${path.relative(root, statePath(root, "verify.log"))}`);
   }
@@ -164,14 +169,6 @@ export function evaluate(command: string, spans: RecordedSpan[], live: Omit<Retu
     examples: exampleTraces(spans, new Set(traces.keys())),
   };
 }
-
-const tally = (items: string[]): Map<string, number> => {
-  const m = new Map<string, number>();
-  for (const i of items) m.set(i, (m.get(i) ?? 0) + 1);
-  return m;
-};
-const median = (ns: number[]): number => [...ns].sort((a, b) => a - b)[Math.floor(ns.length / 2)] ?? 0;
-const round = (n: number): number => Math.round(n * 100) / 100;
 
 function reachability(analysis: Analysis): (id: string) => Set<string> {
   const edges = new Map(analysis.functions.map((f) => [f.id, f.calls.map((c) => c.to)]));

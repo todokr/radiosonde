@@ -27,6 +27,7 @@ npx radiosonde apply                  # Diff を見せて、確認してから�
 npx radiosonde verify --command "npm run test:e2e"
 npx radiosonde check                  # コードが変わって生じた観測の抜けを探す
 npx radiosonde accept                 # check の指摘を、Span を増やさずに片付ける
+npx radiosonde tune                   # 記録した Trace から、計画の直し方を提案する
 npx radiosonde report                 # 計装の状況と、計画からのずれ
 npx radiosonde rollback               # 元に戻す
 ```
@@ -89,6 +90,40 @@ Jest はテストごとに独立したグローバルを使うため、Jest の�
 Span を付けるなら、計画の `spans` に足すか、`plan` をやり直してから `apply` します。付けないなら `radiosonde accept <関数名>` を使います。`new` は `excluded` に入れ、`changed` は今のコードを新しい基準にし、`lost` は移動先に付け替えるか項目を消します。関数名を省くと全部が対象です。計画に書いたコメントは残ります。
 
 `changed` の基準は、計画の `baseline` にあります。`check` より前に作った計画や手で足した項目には `baseline` がないので、一度 `radiosonde accept` を実行してください。
+
+### tune: 実行結果から計画を直す
+
+記録した Trace を計画と比べ、外したほうがよい Span と、足したほうがよい Span を測定値付きで提案します。既定では、最後の `verify` で記録した Span を読みます。
+
+```
+Add a span:
+  + FakePaymentGateway.charge src/payment.gateway.ts#FakePaymentGateway.charge
+    21ms of 23ms in OrderService.placeOrder (median of 9 calls) has no span below it
+
+Remove the span:
+  - OrderService.findOrder src/order.service.ts#OrderService.findOrder
+    Measured: covers the same time as OrderRepository.findById: only 0.03ms of 1.06ms is its own, median of 6 calls
+```
+
+| 提案 | 条件 |
+|---|---|
+| 足す | 1 回あたり 20ms 以上（`--min-ms` で変更可）、かつ全体の 4 分の 1 以上の時間が、下のどの Span にも入っていない。その Span から呼ばれる関数のうち、時間がかかりそうなものを 3 つまで挙げる |
+| 外す | 一瞬で終わり、下に何もなく、失敗もしていない |
+| 外す | 1 つの Trace に 20 回を超えて出て、DB や API を呼んでいない |
+| 外す | 親子の Span が同じ時間を測っている。コード上も、ほかに計装した関数を呼ばない場合に限る |
+
+計画は勝手に変わりません。`tune --write` で提案をすべて、`tune --write <関数名>` で選んだものだけを計画に移します。そのあと `apply` して記録し直すと、効果を確かめられます。計画に書いたコメントは残ります。
+
+- **3 回以上呼ばれた関数だけを判定します。** 初回は読み込みの時間が混ざるためです。同じ操作を数回繰り返すコマンドで記録してください。
+- **足す候補は、静的解析による推測です。** Trace から分かるのは時間の空白までで、どの関数が使ったかは分かりません。足して記録し直すと、範囲を絞れます。計装できる関数が見当たらないときは、提案せずに空白だけを知らせます。
+- **並行して負荷をかけた Trace では、ほかのリクエストを待った時間も空白に見えます。**
+- `locked: true` の項目は変えません。`tune` が外した関数（理由が `Measured:` で始まる項目）は、足す候補にしません。
+
+`verify` 以外の Trace は、OTLP/JSON のファイルで渡します。OpenTelemetry Collector の file exporter の出力をそのまま読めます。使うのは Span の名前、時刻、親子関係、種類、成否だけで、属性の値は使わず、どこにも送りません。
+
+```sh
+npx radiosonde tune --traces traces.json
+```
 
 ## 設定
 
@@ -170,6 +205,7 @@ npm run typecheck
 
 - `src/analyzer`: TypeScript Compiler API による関数の抽出と Call Graph
 - `src/planner`: LLM への入力、回答の検証、計画の組み立て
+- `src/tuner`: 記録した Trace の読み込みと、計画への提案
 - `src/check.ts`: 計画と今のコードの比較
 - `src/transformer`: 計装の追加と削除、生成するヘルパー
 - `src/verifier`: ヘルパーの検査と、アプリケーション実行時の Span の記録

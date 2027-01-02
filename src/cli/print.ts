@@ -2,6 +2,7 @@ import util from "node:util";
 import type { AcceptResult, CheckReport } from "../check.js";
 import { CATEGORIES, type Analysis, type Plan } from "../types.js";
 import type { InstrumentationReport } from "../report.js";
+import type { TuneReport } from "../tuner/index.js";
 import type { ChangeSet } from "../transformer/index.js";
 import type { TraceNode, VerifyReport } from "../verifier/index.js";
 
@@ -157,5 +158,23 @@ export function report(r: InstrumentationReport): string {
   ] as const)
     if (items.length) lines.push("", bold(label), ...list(items.map((i) => `  ${i}`)));
   lines.push("", r.lastVerify ? `Last verification: ${r.lastVerify.ok ? "passed" : "failed"} at ${r.lastVerify.at}, ${r.lastVerify.observed} functions observed${r.lastVerify.notObserved.length ? `, ${r.lastVerify.notObserved.length} not exercised` : ""}` : "Not verified yet (run radiosonde verify)");
+  return lines.join("\n");
+}
+
+export function tuning(r: TuneReport, written?: string): string {
+  const { spansPerTrace: n } = r;
+  const lines = [bold(`${s(r.traces, "trace")}, median ${n.median} and max ${n.max} Radiosonde spans per trace${n.max === n.after.max && n.median === n.after.median ? "" : `, ${n.after.median} and ${n.after.max} without the spans to remove`}`)];
+  for (const [action, label, mark] of [["add", "Add a span", paint("green", "+")], ["exclude", "Remove the span", paint("red", "-")]] as const) {
+    const items = r.suggestions.filter((x) => x.action === action);
+    if (items.length)
+      lines.push("", `${label}:`, ...items.flatMap((x) => [`  ${mark} ${x.spanName} ${dim(x.function)}`, `    ${x.reason}`, ...(x.planned ? [dim(`    The plan says: ${x.planned}`)] : [])]));
+  }
+  if (r.notes.length) lines.push("", "Worth knowing:", ...r.notes.map((x) => `  ! ${x}`));
+  if (r.tooFew.length) lines.push("", `${s(r.tooFew.length, "planned function")} ran less than 3 times, too few to judge:`, ...list(r.tooFew.map((x) => `  ${x}`), 5));
+  if (r.unknown.length) lines.push("", "In the traces but not in the plan, so left out:", ...list(r.unknown.map((x) => `  ${x}`), 5));
+  lines.push("");
+  if (!r.suggestions.length) lines.push("Nothing to change in the plan.");
+  else if (written) lines.push(`Written to ${written}. Next: radiosonde apply, then record again to see the effect.`);
+  else lines.push("Nothing was changed. `radiosonde tune --write` puts all of this into the plan, `radiosonde tune --write <name>` only that one.");
   return lines.join("\n");
 }

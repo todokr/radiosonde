@@ -46,6 +46,7 @@ jobs:
           node ../../dist/cli/main.js apply --yes
           node ../../dist/cli/main.js check --strict
           node ../../dist/cli/main.js verify --strict
+          node ../../dist/cli/main.js tune
       - name: Roll back to the committed source
         working-directory: examples/order-api
         run: |

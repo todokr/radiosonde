@@ -7,6 +7,8 @@ export interface SpanRecord {
   scope: string;
   /** A call to a database or another service. */
   client?: true;
+  /** Handles an incoming request or message. */
+  server?: true;
   /** Epoch milliseconds. Only on `end`. */
   start?: number;
   ms?: number;

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import YAML from "yaml";
 import { z } from "zod";
-import { CATEGORIES, RadiosondeError, type Analysis, type Baseline, type FunctionInfo, type Plan, type PlanExclusion, type PlanSpan } from "./types.js";
+import { CATEGORIES, RadiosondeError, type Analysis, type Baseline, type Category, type FunctionInfo, type Plan, type PlanExclusion, type PlanSpan } from "./types.js";
 import { sha, writeAtomic } from "./util.js";
 
 const BaselineSchema = z.strictObject({ tokens: z.number(), complexity: z.number(), calls: z.array(z.string()).default([]), externals: z.array(z.string()).default([]) });
@@ -177,4 +177,55 @@ export function spanNames(functions: FunctionInfo[], fixed: ReadonlyMap<string, 
     open = clash;
   }
   return names;
+}
+
+export interface PlanMove {
+  to: "spans" | "excluded";
+  function: string;
+  file: string;
+  /** Used when the plan has no entry for the function yet. */
+  category: Category;
+  name: string;
+  reason: string;
+  /** Recorded with a span, for `radiosonde check`. */
+  baseline: Baseline;
+}
+
+/**
+ * Moves entries between `spans` and `excluded` in the text of a plan. Comments and everything else stay.
+ * The plan then counts as edited by hand, so regenerating it does not silently undo the moves.
+ */
+export function movePlanEntries(text: string, moves: PlanMove[]): string {
+  const doc = YAML.parseDocument(text);
+  const list = (key: PlanMove["to"]): YAML.YAMLSeq<YAML.YAMLMap> => {
+    const found = doc.get(key);
+    if (YAML.isSeq(found)) {
+      // `excluded: []` would otherwise stay on one line.
+      if (!found.items.length) found.flow = false;
+      return found as YAML.YAMLSeq<YAML.YAMLMap>;
+    }
+    const made = new YAML.YAMLSeq<YAML.YAMLMap>();
+    doc.set(key, made);
+    return made;
+  };
+  const is = (m: PlanMove) => (e: YAML.YAMLMap): boolean => e.get("function") === m.function && (!e.has("file") || e.get("file") === m.file);
+  const order = (file: unknown, fn: unknown, m: PlanMove): number => String(file ?? "").localeCompare(m.file) || String(fn).localeCompare(m.function);
+  for (const m of moves) {
+    const from = list(m.to === "spans" ? "excluded" : "spans");
+    const to = list(m.to);
+    const at = from.items.findIndex(is(m));
+    const entry = at < 0 ? (doc.createNode({ function: m.function, file: m.file, category: m.category }) as YAML.YAMLMap) : from.items.splice(at, 1)[0]!;
+    if (!from.items.length) from.flow = true;
+    entry.delete("name");
+    if (m.to === "spans" && m.name !== m.function) {
+      const after = entry.items.findIndex((p) => String(p.key) === (entry.has("file") ? "file" : "function")) + 1;
+      entry.items.splice(after, 0, doc.createPair("name", m.name) as (typeof entry.items)[number]);
+    }
+    entry.set("reason", m.reason);
+    if (m.to === "spans") entry.set("baseline", doc.createNode(m.baseline));
+    else entry.delete("baseline");
+    const next = to.items.findIndex((e) => order(e.get("file"), e.get("function"), m) > 0);
+    to.items.splice(next < 0 ? to.items.length : next, 0, entry);
+  }
+  return printPlan(doc);
 }

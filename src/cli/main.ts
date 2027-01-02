@@ -11,11 +11,14 @@ import { loadConfig, type Config } from "../config.js";
 import { createPlan, preparePlan } from "../planner/index.js";
 import { answerJsonSchema, SYSTEM } from "../planner/prompt.js";
 import { readAnswers } from "../planner/providers.js";
-import { isEdited, readPlan, writePlan } from "../plan.js";
+import { baselineOf, isEdited, movePlanEntries, readPlan, writePlan } from "../plan.js";
 import { buildReport } from "../report.js";
 import { formatDiff, planChanges, revertChanges, rollbackChanges, saveOriginals, writeChanges, type ChangeSet } from "../transformer/index.js";
 import { FINDINGS, RadiosondeError, type Plan } from "../types.js";
-import { verify } from "../verifier/index.js";
+import { tune } from "../tuner/index.js";
+import { readTraces } from "../tuner/traces.js";
+import { statePath, writeAtomic } from "../util.js";
+import { SPANS_FILE, verify } from "../verifier/index.js";
 import * as print from "./print.js";
 
 const version = (JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string }).version;
@@ -253,6 +256,37 @@ command("verify", "run the application and check the spans it produces")
     const missed = !!o.strict && !!report.run?.notObserved.length;
     out(o, { ...report, ok: report.ok && !missed }, () => print.verification(report, missed));
     if (!report.ok || missed) process.exitCode = 1;
+  });
+
+command("tune", "suggest changes to the plan from recorded traces")
+  .argument("[functions...]", "only these suggestions: names, ids or span names; all when left out")
+  .option("--plan <file>", "plan file to read")
+  .option("--traces <file>", "OTLP/JSON file, can be repeated (default: the last `radiosonde verify`)", (v: string, all: string[] = []) => [...all, v])
+  .option("--min-ms <ms>", "time per call without a visible cause that is worth a suggestion (default: 20)", positive)
+  .option("--write", "put the suggestions into the plan file")
+  .action((functions: string[], o: Common & { traces?: string[]; minMs?: number; write?: boolean }) => {
+    const { root, config, planFile } = context(o);
+    const plan = needPlan(planFile);
+    const recorded = statePath(root, SPANS_FILE);
+    if (!o.traces && !fs.existsSync(recorded)) throw new RadiosondeError("There are no recorded spans. Run `radiosonde verify` first, or pass --traces <file>.");
+    const spans = (o.traces?.map((f) => path.resolve(f)) ?? [recorded]).flatMap(readTraces);
+    if (!spans.some((s) => s.scope === "radiosonde")) throw new RadiosondeError("The traces have no Radiosonde span. Run `radiosonde apply` before recording them.");
+    const { analysis } = analyze(root, config);
+    const report = tune(spans, analysis, plan, { ...(o.minMs && { minMs: o.minMs }) });
+    if (functions.length) {
+      const is = (f: string) => (x: (typeof report.suggestions)[number]): boolean => [x.function, x.function.split("#")[1], x.spanName].includes(f);
+      for (const f of functions) if (!report.suggestions.some(is(f))) throw new RadiosondeError(`There is no suggestion for ${f}.`);
+      report.suggestions = report.suggestions.filter((x) => functions.some((f) => is(f)(x)));
+    }
+    const written = !!o.write && report.suggestions.length > 0;
+    if (written) {
+      const moves = report.suggestions.map((x) => {
+        const fn = analysis.functions.find((f) => f.id === x.function)!;
+        return { to: x.action === "add" ? ("spans" as const) : ("excluded" as const), function: fn.name, file: fn.file, category: fn.staticCategory, name: x.spanName, reason: x.reason, baseline: baselineOf(fn) };
+      });
+      writeAtomic(planFile, movePlanEntries(fs.readFileSync(planFile, "utf8"), moves));
+    }
+    out(o, { ...report, written }, () => print.tuning(report, written ? path.relative(process.cwd(), planFile) : undefined));
   });
 
 command("report", "summarize the state of the instrumentation")
