@@ -74,15 +74,24 @@ function tokensOf(root: string, f: FunctionInfo): Set<string> {
   return new Set(node && originalTokens(node, sf));
 }
 
-interface Found {
+interface Unplanned {
   resolved: ResolvedPlan;
+  /** Lost `spans` entries, and where their function seems to be now. */
+  lost: { entry: LostEntry; spanName: string; movedTo?: FunctionInfo }[];
+  /** Functions the plan says nothing about. Those that an entry in `lost` is probably about are left out. */
+  open: FunctionInfo[];
+  /** Ids of the functions that have a span, or get one once `lost` is settled. */
+  planned: Set<string>;
+}
+
+interface Found extends Unplanned {
   fresh: { fn: FunctionInfo; category: Category; reason: string }[];
   changed: { fn: FunctionInfo; spanName: string; index: number; changes: string[] }[];
-  lost: { entry: LostEntry; spanName: string; movedTo?: FunctionInfo }[];
   withoutBaseline: { fn: FunctionInfo; spanName: string; index: number }[];
 }
 
-function find(analysis: Analysis, plan: Plan): Found {
+/** What the plan has no decision for. */
+export function findUnplanned(analysis: Analysis, plan: Plan): Unplanned {
   const resolved = resolvePlan(plan, analysis);
   const planned = new Set(resolved.spans.map((s) => s.fn.id));
   const unplanned = analysis.functions.filter((f) => isCandidate(f) && !planned.has(f.id) && !resolved.excluded.has(f.id));
@@ -105,8 +114,14 @@ function find(analysis: Analysis, plan: Plan): Found {
   // An ambiguous entry already names these functions.
   const ambiguous = new Set(resolved.lost.filter((l) => l.matches).map((l) => `${l.entry.file ?? ""}#${l.entry.function}`));
   const open = unplanned.filter((f) => !taken.has(f.id) && !ambiguous.has(`#${f.name}`) && !ambiguous.has(f.id));
+  return { resolved, lost, open, planned: new Set([...planned, ...taken]) };
+}
+
+function find(analysis: Analysis, plan: Plan): Found {
+  const unplanned = findUnplanned(analysis, plan);
+  const { resolved, open, planned } = unplanned;
   const byId = new Map(open.map((f) => [f.id, f]));
-  const fresh = staticDecisions(analysis, open, new Set([...planned, ...taken]))
+  const fresh = staticDecisions(analysis, open, planned)
     .filter((d) => d.instrument)
     .map((d) => ({ fn: byId.get(d.id)!, category: d.category, reason: d.reason }));
 
@@ -121,7 +136,7 @@ function find(analysis: Analysis, plan: Plan): Found {
     const changes = significantChanges(before, baselineOf(fn), () => tokensOf(analysis.root, fn));
     if (changes.length) changed.push({ fn, spanName, index, changes });
   }
-  return { resolved, fresh, changed, lost, withoutBaseline };
+  return { ...unplanned, fresh, changed, withoutBaseline };
 }
 
 /** Compares the code with the plan. Sends nothing anywhere, and the same input gives the same answer. */

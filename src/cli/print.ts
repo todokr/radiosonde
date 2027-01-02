@@ -1,6 +1,7 @@
 import util from "node:util";
 import type { AcceptResult, CheckReport } from "../check.js";
 import { CATEGORIES, type Analysis, type Plan } from "../types.js";
+import type { Extension, NewPreparation } from "../planner/index.js";
 import type { InstrumentationReport } from "../report.js";
 import type { TuneReport } from "../tuner/index.js";
 import type { UntestedReport } from "../untested.js";
@@ -42,8 +43,9 @@ export function analysis(a: Analysis, o: { cached: boolean; all: boolean }): str
   return lines.join("\n");
 }
 
+const entry = (mark: string, e: { function: string; name?: string; reason: string }): string => `  ${mark} ${e.function}${e.name && e.name !== e.function ? dim(` as "${e.name}"`) : ""}\n    ${dim(e.reason)}`;
+
 export function plan(p: Plan, file: string): string {
-  const entry = (mark: string, e: { function: string; name?: string; reason: string }): string => `  ${mark} ${e.function}${e.name && e.name !== e.function ? dim(` as "${e.name}"`) : ""}\n    ${dim(e.reason)}`;
   return [
     bold("Radiosonde Instrumentation Plan"),
     "",
@@ -61,6 +63,17 @@ export function plan(p: Plan, file: string): string {
     "",
     `Written to ${file}. Review it, then run: radiosonde apply`,
   ].join("\n");
+}
+
+export function extended(r: Omit<Extension, "text"> & Pick<NewPreparation, "moved" | "ambiguous">, file: string): string {
+  const lines: string[] = [];
+  if (r.spans.length) lines.push(bold(`New spans (${r.spans.length})`), ...r.spans.map((e) => entry(paint("green", "+"), e)), "");
+  if (r.excluded.length) lines.push(bold(`New, without a span (${r.excluded.length})`), ...list(r.excluded.map((e) => entry("-", e)), 30), "");
+  if (r.moved.length) lines.push("Not new, but renamed or moved. To follow them: radiosonde accept <function>", ...list(r.moved.map((m) => `  ${m.from} → ${m.to}`)), "");
+  if (r.ambiguous.length) lines.push("Not judged, because the plan entry matches several functions (add `file`):", ...list(r.ambiguous.map((a) => `  ${a}`)), "");
+  if (!r.spans.length && !r.excluded.length) lines.push("The plan has no new function to decide about.");
+  else lines.push(`Added to ${file}. The entries that were there did not change. ${r.spans.length ? "Review the new ones, then run: radiosonde apply" : "There is nothing to apply."}`);
+  return lines.join("\n");
 }
 
 export function changes(c: ChangeSet, headline?: string): string {
@@ -114,7 +127,7 @@ export function check(r: CheckReport): string {
   const section = (kind: CheckReport["failed"][number], title: string, hint: string, items: string[]): string[] =>
     items.length ? [`${mark(kind)} ${bold(`${title} (${items.length})`)}`, ...list(items.map((i) => `  ${i}`)), dim(`  ${hint}`), ""] : [];
   const lines = [
-    ...section("new", "New functions that may deserve a span", "Add one to `spans`, or run `radiosonde plan`. To leave it out: radiosonde accept <function>", r.new.map((f) => `${name(f.function)}  ${at(f)}\n    ${f.reason}`)),
+    ...section("new", "New functions that may deserve a span", "To decide about them: radiosonde plan --new. To leave one out: radiosonde accept <function>", r.new.map((f) => `${name(f.function)}  ${at(f)}\n    ${f.reason}`)),
     ...section("changed", "Planned functions that changed a lot", "Is the span still in the right place? If so: radiosonde accept <function>", r.changed.map((f) => `${name(f.function)}  ${at(f)}\n    ${f.changes.join("\n    ")}`)),
     ...section(
       "lost",
@@ -152,7 +165,7 @@ export function report(r: InstrumentationReport): string {
   if (r.unsupported.length) lines.push("", `${s(r.unsupported.length, "function")} that cannot be instrumented`);
   const { drift } = r;
   for (const [label, items] of [
-    ["New since the plan (run radiosonde plan)", drift.unplanned],
+    ["New since the plan (run radiosonde plan --new)", drift.unplanned],
     ["Planned but not applied (run radiosonde apply)", drift.missing],
     ["Applied but not planned", drift.extra],
     ["Plan entries without a function", drift.stale],
