@@ -10,4 +10,5 @@ export { formatDiff, planChanges, revertChanges, rollbackChanges, writeChanges, 
 export { tune, type Suggestion, type TuneOptions, type TuneReport } from "./tuner/index.js";
 export { readTraces } from "./tuner/traces.js";
 export * from "./types.js";
+export { untested, type UntestedReport } from "./untested.js";
 export { verify, type VerifyOptions, type VerifyReport } from "./verifier/index.js";

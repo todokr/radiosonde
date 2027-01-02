@@ -28,6 +28,7 @@ npx radiosonde verify --command "npm run test:e2e"
 npx radiosonde check                  # コードが変わって生じた観測の抜けを探す
 npx radiosonde accept                 # check の指摘を、Span を増やさずに片付ける
 npx radiosonde tune                   # 記録した Trace から、計画の直し方を提案する
+npx radiosonde untested --usage traces.json  # 実際には通るのに、テストでは通っていない関数を探す
 npx radiosonde report                 # 計装の状況と、計画からのずれ
 npx radiosonde rollback               # 元に戻す
 ```
@@ -125,6 +126,41 @@ Remove the span:
 npx radiosonde tune --traces traces.json
 ```
 
+### untested: 実際の利用とテストの差を見つける
+
+実際の利用で記録した Trace と、テストを実行したときの Trace を比べ、テストを足す場所を探します。
+
+```sh
+npx radiosonde verify --command "npm test"           # テストで通る関数を記録する
+npx radiosonde untested --usage traces.json          # 実際の利用の Trace（OTLP/JSON）と比べる
+```
+
+```
+The tests run 6 of the 8 functions seen in real use
+
+Used, but not run by the tests (2)
+  OrderService.releaseInventory  src/order.service.ts:47
+    in 4 traces of 13, from POST /orders
+    The tests run OrderService.reserveInventory, OrderService.placeOrder, but not the case that leads here
+    InventoryRepository.increment  src/inventory.repository.ts:15
+      in 2 traces of 13, from POST /orders
+
+Fails in real use, but never in the tests (2)
+  FakePaymentGateway.charge  src/payment.gateway.ts:12
+    failed 2 of 4 times, from POST /orders
+```
+
+| 種類 | 知らせるもの |
+|---|---|
+| 通っていない | 実際には通ったのに、テストでは一度も通らなかった関数。通った Trace の多い順に並べ、呼び出し元もテストで通っていなければ、その下にまとめる |
+| 失敗していない | テストでも通るが、失敗したのは実際の利用だけの関数。下の Span から伝わった失敗は数えず、失敗が始まった関数だけを示す |
+
+- **分かるのは、計装した関数を通ったかどうかまでです。** 通った関数にも、境界値などの試していない条件は残りえます。
+- **回数は、渡した Trace の中での数です。** サンプリングしている環境では、まれな処理が Trace に入らないことがあります。
+- **テストの記録は、最後の `verify` だけを使います。** テストが複数あるなら、`--command "npm test && npm run test:e2e"` のようにまとめて実行するか、`--tests <file>` を繰り返して Trace を渡します。
+- 利用とテストの Trace は、同じ計画で計装したコードから記録してください。計画にない Span 名と、複数の関数が使う Span 名は比べずに、名前だけを知らせます。
+- 読む形式と使う情報は `tune` と同じです。見つかっても終了コードは 0 です。
+
 ## 設定
 
 `radiosonde.config.json`（任意）:
@@ -207,6 +243,7 @@ npm run typecheck
 - `src/planner`: LLM への入力、回答の検証、計画の組み立て
 - `src/tuner`: 記録した Trace の読み込みと、計画への提案
 - `src/check.ts`: 計画と今のコードの比較
+- `src/untested.ts`: 実際の利用とテストの Trace の比較
 - `src/transformer`: 計装の追加と削除、生成するヘルパー
 - `src/verifier`: ヘルパーの検査と、アプリケーション実行時の Span の記録
 

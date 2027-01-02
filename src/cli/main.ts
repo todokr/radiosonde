@@ -17,8 +17,9 @@ import { formatDiff, planChanges, revertChanges, rollbackChanges, saveOriginals,
 import { FINDINGS, RadiosondeError, type Plan } from "../types.js";
 import { tune } from "../tuner/index.js";
 import { readTraces } from "../tuner/traces.js";
+import { untested } from "../untested.js";
 import { statePath, writeAtomic } from "../util.js";
-import { SPANS_FILE, verify } from "../verifier/index.js";
+import { readLastVerify, SPANS_FILE, verify } from "../verifier/index.js";
 import * as print from "./print.js";
 
 const version = (JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string }).version;
@@ -258,18 +259,25 @@ command("verify", "run the application and check the spans it produces")
     if (!report.ok || missed) process.exitCode = 1;
   });
 
+/** Spans from the given files, or from the last `verify`. */
+function recordedSpans(root: string, files: string[] | undefined, flag: string): ReturnType<typeof readTraces> {
+  const recorded = statePath(root, SPANS_FILE);
+  if (!files && !fs.existsSync(recorded)) throw new RadiosondeError(`There are no recorded spans. Run \`radiosonde verify\` first, or pass ${flag} <file>.`);
+  return (files?.map((f) => path.resolve(f)) ?? [recorded]).flatMap(readTraces);
+}
+
+const repeated = (v: string, all: string[] = []): string[] => [...all, v];
+
 command("tune", "suggest changes to the plan from recorded traces")
   .argument("[functions...]", "only these suggestions: names, ids or span names; all when left out")
   .option("--plan <file>", "plan file to read")
-  .option("--traces <file>", "OTLP/JSON file, can be repeated (default: the last `radiosonde verify`)", (v: string, all: string[] = []) => [...all, v])
+  .option("--traces <file>", "OTLP/JSON file, can be repeated (default: the last `radiosonde verify`)", repeated)
   .option("--min-ms <ms>", "time per call without a visible cause that is worth a suggestion (default: 20)", positive)
   .option("--write", "put the suggestions into the plan file")
   .action((functions: string[], o: Common & { traces?: string[]; minMs?: number; write?: boolean }) => {
     const { root, config, planFile } = context(o);
     const plan = needPlan(planFile);
-    const recorded = statePath(root, SPANS_FILE);
-    if (!o.traces && !fs.existsSync(recorded)) throw new RadiosondeError("There are no recorded spans. Run `radiosonde verify` first, or pass --traces <file>.");
-    const spans = (o.traces?.map((f) => path.resolve(f)) ?? [recorded]).flatMap(readTraces);
+    const spans = recordedSpans(root, o.traces, "--traces");
     if (!spans.some((s) => s.scope === "radiosonde")) throw new RadiosondeError("The traces have no Radiosonde span. Run `radiosonde apply` before recording them.");
     const { analysis } = analyze(root, config);
     const report = tune(spans, analysis, plan, { ...(o.minMs && { minMs: o.minMs }) });
@@ -287,6 +295,23 @@ command("tune", "suggest changes to the plan from recorded traces")
       writeAtomic(planFile, movePlanEntries(fs.readFileSync(planFile, "utf8"), moves));
     }
     out(o, { ...report, written }, () => print.tuning(report, written ? path.relative(process.cwd(), planFile) : undefined));
+  });
+
+command("untested", "find what real use runs and the tests do not")
+  .option("--plan <file>", "plan file to read")
+  .requiredOption("--usage <file>", "OTLP/JSON file with traces of real use, can be repeated", repeated)
+  .option("--tests <file>", "OTLP/JSON file with traces of the tests, can be repeated (default: the last `radiosonde verify`)", repeated)
+  .action((o: Common & { usage: string[]; tests?: string[] }) => {
+    const { root, config, planFile } = context(o);
+    const plan = needPlan(planFile);
+    const usage = o.usage.flatMap((f) => readTraces(path.resolve(f)));
+    const tests = recordedSpans(root, o.tests, "--tests");
+    // Without this, a recording that failed would look like tests that reach nothing.
+    for (const [what, spans] of [["real use", usage], ["the tests", tests]] as const)
+      if (!spans.some((s) => s.scope === "radiosonde")) throw new RadiosondeError(`The traces of ${what} have no Radiosonde span. Record them with the instrumented code.`);
+    const report = untested(usage, tests, analyze(root, config).analysis, plan);
+    const last = o.tests ? undefined : readLastVerify(root);
+    out(o, report, () => print.untested(report, last?.run && { command: last.run.command, at: last.at }));
   });
 
 command("report", "summarize the state of the instrumentation")
