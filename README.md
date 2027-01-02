@@ -33,6 +33,25 @@ npx radiosonde report                 # 計装の状況と、計画からのず�
 npx radiosonde rollback               # 元に戻す
 ```
 
+### pnpm を使う場合
+
+pnpm は、GitHub から入れるパッケージのビルドを既定で止めます。pnpm 11 以降では、コミットを指定して許可します。モノレポでは、計装するパッケージのディレクトリで実行してください。
+
+```sh
+SHA=$(git ls-remote https://github.com/todokr/radiosonde.git HEAD | cut -f1)
+pnpm add -D --allow-build="radiosonde@https://codeload.github.com/todokr/radiosonde/tar.gz/$SHA" \
+  "github:todokr/radiosonde#$SHA"
+pnpm add @opentelemetry/api
+
+pnpm exec radiosonde analyze          # 以降は npx を pnpm exec に読み替える
+```
+
+許可は `pnpm-workspace.yaml` の `allowBuilds` に書き込まれるので、コミットしておけば CI でも入ります。Radiosonde を更新するときは、同じコマンドをもう一度実行し、`allowBuilds` に残った古い行を消します。
+
+pnpm 10 では、`pnpm add -D --allow-build=radiosonde github:todokr/radiosonde` で入ります。
+
+### 共通の注意
+
 Node.js 20.6 以上で動きます。どのコマンドも `--json` で機械可読な出力になります。端末以外から実行するときは `plan` と `apply` と `rollback` に `--yes` が必要です。
 
 ### plan: 誰が選ぶか
