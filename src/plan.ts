@@ -37,15 +37,18 @@ export const planHash = (p: Pick<Plan, "spans" | "excluded">): string =>
   sha(JSON.stringify([p.spans, p.excluded].map((l) => l.map((i) => [i.function, i.file, "name" in i ? i.name : "", i.category, i.reason, !!i.locked]))));
 
 export function readPlan(file: string): Plan | undefined {
-  if (!fs.existsSync(file)) return undefined;
+  return fs.existsSync(file) ? parsePlan(fs.readFileSync(file, "utf8"), path.basename(file)) : undefined;
+}
+
+export function parsePlan(text: string, name: string): Plan {
   let raw: unknown;
   try {
-    raw = YAML.parse(fs.readFileSync(file, "utf8"));
+    raw = YAML.parse(text);
   } catch (e) {
-    throw new RadiosondeError(`${path.basename(file)} is not valid YAML: ${(e as Error).message}`);
+    throw new RadiosondeError(`${name} is not valid YAML: ${(e as Error).message}`);
   }
   const r = PlanSchema.safeParse(raw);
-  if (!r.success) throw new RadiosondeError(`${path.basename(file)} is invalid:\n${z.prettifyError(r.error)}`);
+  if (!r.success) throw new RadiosondeError(`${name} is invalid:\n${z.prettifyError(r.error)}`);
   return r.data as Plan;
 }
 
@@ -70,6 +73,13 @@ export function writePlan(file: string, plan: Plan): void {
 # Add \`locked: true\` to keep an entry when the plan is regenerated.
 ${body}`,
   );
+}
+
+/** Marks the text of a plan as written by Radiosonde, not edited by hand. */
+export function signPlan(text: string, name: string): string {
+  const doc = YAML.parseDocument(text);
+  doc.setIn(["generator", "output"], planHash(parsePlan(text, name)));
+  return printPlan(doc);
 }
 
 /** True when someone changed the plan since Radiosonde wrote it. */
@@ -225,6 +235,12 @@ export function movePlanEntries(text: string, moves: PlanMove[]): string {
     if (m.to === "spans") entry.set("baseline", doc.createNode(m.baseline));
     else entry.delete("baseline");
     const next = to.items.findIndex((e) => order(e.get("file"), e.get("function"), m) > 0);
+    const first = to.items[0];
+    if (next === 0 && first && to.commentBefore) {
+      // The parser gives a comment above the first entry to the list. It is about that entry, not about the one that goes above it.
+      first.commentBefore = to.commentBefore;
+      to.commentBefore = null;
+    }
     to.items.splice(next < 0 ? to.items.length : next, 0, entry);
   }
   return printPlan(doc);

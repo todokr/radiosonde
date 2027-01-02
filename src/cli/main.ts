@@ -8,7 +8,7 @@ import { analyze } from "../analyzer/index.js";
 import { findHelper } from "../analyzer/project.js";
 import { accept, check, writeAccepted } from "../check.js";
 import { loadConfig, type Config } from "../config.js";
-import { createPlan, preparePlan } from "../planner/index.js";
+import { createPlan, extendPlan, prepareNew, preparePlan } from "../planner/index.js";
 import { answerJsonSchema, SYSTEM } from "../planner/prompt.js";
 import { readAnswers } from "../planner/providers.js";
 import { baselineOf, isEdited, movePlanEntries, readPlan, writePlan } from "../plan.js";
@@ -80,28 +80,31 @@ command("analyze", "find functions and how they call each other")
 
 command("plan", "choose the functions that deserve a span")
   .option("--plan <file>", "plan file to write")
+  .option("--new", "only decide about functions the plan does not have yet, and leave the rest as it is")
   .addOption(new Option("--provider <name>", "who decides").choices(["anthropic", "claude-cli", "static"]))
   .option("--model <id>", "model to use")
   .option("--dry-run", "show exactly what would be sent to the LLM, and stop")
   .option("-y, --yes", "send code to the LLM without asking")
   .option("--answers <file>", "take the decisions from a JSON file instead of calling an LLM (see --dry-run --json)")
   .option("--refresh", "ignore cached answers")
-  .option("--force", "overwrite a plan that was edited by hand")
-  .action(async (o: Common & { provider?: Config["llm"]["provider"]; model?: string; dryRun?: boolean; yes?: boolean; answers?: string; refresh?: boolean; force?: boolean }) => {
+  .addOption(new Option("--force", "overwrite a plan that was edited by hand").conflicts("new"))
+  .action(async (o: Common & { new?: boolean; provider?: Config["llm"]["provider"]; model?: string; dryRun?: boolean; yes?: boolean; answers?: string; refresh?: boolean; force?: boolean }) => {
     const { root, config, planFile } = context(o);
     if (o.provider) config.llm.provider = o.provider;
     if (o.model) config.llm.model = o.model;
     const { analysis } = analyze(root, config);
-    const previous = readPlan(planFile);
-    const prep = preparePlan(analysis, config, previous);
+    const previous = o.new ? needPlan(planFile) : readPlan(planFile);
+    const before = previous && fs.readFileSync(planFile, "utf8");
+    const fresh = o.new && previous ? prepareNew(analysis, config, previous) : undefined;
+    const prep = fresh ?? preparePlan(analysis, config, previous);
     if (o.dryRun) {
       if (o.json) console.log(JSON.stringify({ system: SYSTEM, messages: prep.batches.map((b) => b.message), answerSchema: answerJsonSchema() }, null, 2));
       else console.log([`# system\n${SYSTEM}`, ...prep.batches.map((b, i) => `# message ${i + 1} of ${prep.batches.length}\n${b.message}`)].join("\n\n"));
       return;
     }
-    if (previous && isEdited(previous) && !o.force)
+    if (!fresh && previous && isEdited(previous) && !o.force)
       throw new RadiosondeError(
-        `${path.basename(planFile)} was edited by hand. Regenerating would drop those edits, except entries with \`locked: true\`.\nPass --force to regenerate anyway.`,
+        `${path.basename(planFile)} was edited by hand. Regenerating would drop those edits, except entries with \`locked: true\`.\nTo only add functions that are new, use \`radiosonde plan --new\`. Pass --force to regenerate anyway.`,
       );
     const answers = o.answers === undefined ? undefined : readAnswers(path.resolve(o.answers));
     const pending = answers ? 0 : o.refresh ? prep.batches.length : prep.batches.length - prep.cached;
@@ -111,12 +114,17 @@ command("plan", "choose the functions that deserve a span")
       if (!(await confirm(question, "--yes, or set llm.allowSendingCode,"))) return;
     }
     if (pending) note(`Asking ${config.llm.model} about ${prep.candidates.length} functions...`);
-    const plan = await createPlan(analysis, config, prep, {
-      ...(previous && { previous }),
-      ...(answers && { answers }),
-      refresh: !!o.refresh,
-      onProgress: (done, total) => total > 1 && note(`  ${done}/${total}`),
-    });
+    const opts = { ...(answers && { answers }), refresh: !!o.refresh, onProgress: (done: number, total: number) => total > 1 && note(`  ${done}/${total}`) };
+    if (fresh) {
+      const { text, ...added } = await extendPlan(analysis, config, fresh, before!, opts);
+      const written = text !== before;
+      // The LLM can take minutes, enough time to edit the plan.
+      if (written && fs.readFileSync(planFile, "utf8") !== before) throw new RadiosondeError(`${path.basename(planFile)} changed in the meantime, so nothing was written. Run the command again.`);
+      if (written) writeAtomic(planFile, text);
+      const result = { ...added, moved: fresh.moved, ambiguous: fresh.ambiguous };
+      return out(o, { ...result, written }, () => print.extended(result, path.relative(process.cwd(), planFile)));
+    }
+    const plan = await createPlan(analysis, config, prep, { ...opts, ...(previous && { previous }) });
     writePlan(planFile, plan);
     out(o, plan, () => print.plan(plan, path.relative(process.cwd(), planFile)));
   });

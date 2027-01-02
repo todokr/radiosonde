@@ -23,6 +23,7 @@ npm install @opentelemetry/api        # 計装したコードが使う唯一の�
 
 npx radiosonde analyze                # 関数と呼び出し関係を調べる
 npx radiosonde plan                   # Span を付ける関数を LLM が選ぶ → radiosonde.plan.yaml
+npx radiosonde plan --new             # 計画にない新しい関数だけを判断して、計画に足す
 npx radiosonde apply                  # Diff を見せて、確認してから書き換える
 npx radiosonde verify --command "npm run test:e2e"
 npx radiosonde check                  # コードが変わって生じた観測の抜けを探す
@@ -70,6 +71,21 @@ LLM にコードを送る前に、送る量と送り先を示して確認しま�
 
 Span 名の既定値は、メソッドなら `OrderService.placeOrder`、モジュールの関数なら `orders.repo.find` のようにファイルの場所を付けた形です。計装する関数を増やしても減らしても、ほかの関数の名前は変わりません。再生成でも、前の計画にある名前を引き継ぎます。名前を付け直したいときは、計画の `name` を直すか、計画を消してから `plan` を実行します。
 
+#### plan --new: 新しい関数だけを足す
+
+機能を実装したあとは、`plan` をやり直す代わりに `plan --new` を使います。`plan` は `locked` でない関数をすべて選び直しますが、`plan --new` は計画の `spans` にも `excluded` にもない関数だけを判断します。
+
+```sh
+npx radiosonde plan --new             # 新しい関数を判断して、計画に足す
+npx radiosonde apply
+```
+
+- すでにある項目は、手で直したものもコメントも含めて変わりません。そのため `--force` も要りません。
+- LLM にソースを送るのは、新しい関数だけです。その周りの判断済みの関数は、名前、呼び出し関係、Span の有無だけを伝えます。
+- 付けないと判断した関数も `excluded` に入るので、次からは判断しません。
+- 改名や移動をしたらしい計装対象の関数は、新しい関数として扱わずに知らせます。`radiosonde accept` で付け替えてください。
+- すでにある判断は見直しません。大きく変わった関数は `check` の `changed` で分かります。全体を選び直したいときは `plan` を使います。
+
 ### verify: 何を確かめるか
 
 1. **ヘルパー**: プロジェクトに生成した `withSpan` を `InMemorySpanExporter` につなぎ、終了時刻、ERROR、例外の伝播、戻り値、親子関係、並行実行を確かめます。
@@ -107,7 +123,7 @@ Jest はテストごとに独立したグローバルを使うため、Jest の�
 - run: npx radiosonde check
 ```
 
-Span を付けるなら、計画の `spans` に足すか、`plan` をやり直してから `apply` します。付けないなら `radiosonde accept <関数名>` を使います。`new` は `excluded` に入れ、`changed` は今のコードを新しい基準にし、`lost` は移動先に付け替えるか項目を消します。関数名を省くと全部が対象です。計画に書いたコメントは残ります。
+`new` は `plan --new` で計画に足し、`apply` します。Span を増やさずに片付けるなら `radiosonde accept <関数名>` を使います。`new` は `excluded` に入れ、`changed` は今のコードを新しい基準にし、`lost` は移動先に付け替えるか項目を消します。関数名を省くと全部が対象です。計画に書いたコメントは残ります。
 
 `changed` の基準は、計画の `baseline` にあります。`check` より前に作った計画や手で足した項目には `baseline` がないので、一度 `radiosonde accept` を実行してください。
 
@@ -259,7 +275,7 @@ npm run typecheck
 ```
 
 - `src/analyzer`: TypeScript Compiler API による関数の抽出と Call Graph
-- `src/planner`: LLM への入力、回答の検証、計画の組み立て
+- `src/planner`: LLM への入力、回答の検証、計画の組み立てと追加
 - `src/tuner`: 記録した Trace の読み込みと、計画への提案
 - `src/check.ts`: 計画と今のコードの比較
 - `src/untested.ts`: 実際の利用とテストの Trace の比較

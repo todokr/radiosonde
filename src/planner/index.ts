@@ -1,5 +1,6 @@
+import { findUnplanned } from "../check.js";
 import type { Config } from "../config.js";
-import { baselineOf, planHash, resolvePlan, spanNames } from "../plan.js";
+import { baselineOf, isEdited, movePlanEntries, parsePlan, planHash, resolvePlan, signPlan, spanNames, type PlanMove } from "../plan.js";
 import { RadiosondeError, type Analysis, type FunctionInfo, type Plan } from "../types.js";
 import { readJson, sha, statePath, writeState } from "../util.js";
 import { isCandidate, plannerInput, type PlannerFunction } from "./input.js";
@@ -10,6 +11,7 @@ import { staticDecisions } from "./static.js";
 const BATCH_FUNCTIONS = 60;
 const BATCH_CHARS = 120_000;
 const CONCURRENCY = 4;
+const MAX_DECIDED = 200;
 
 export interface Preparation {
   candidates: FunctionInfo[];
@@ -19,12 +21,66 @@ export interface Preparation {
   cached: number;
   characters: number;
   inputHash: string;
+  /** Functions outside `candidates` that have a span. Only known to {@link prepareNew}. */
+  planned?: ReadonlySet<string>;
 }
 
 /** Builds the exact input, without sending anything. */
 export function preparePlan(analysis: Analysis, config: Config, previous?: Plan): Preparation {
   const locked = lockedIds(analysis, previous);
-  const candidates = analysis.functions.filter((f) => isCandidate(f) && !locked.has(f.id));
+  return prepare(analysis, config, analysis.functions.filter((f) => isCandidate(f) && !locked.has(f.id)));
+}
+
+export interface NewPreparation extends Preparation {
+  planned: ReadonlySet<string>;
+  /** Planned functions that were probably renamed or moved. They are not new; `radiosonde accept` follows them. */
+  moved: { from: string; to: string }[];
+  /** Entries that match several functions, so none of those is judged. */
+  ambiguous: string[];
+}
+
+/** Like {@link preparePlan}, for the functions the plan says nothing about. */
+export function prepareNew(analysis: Analysis, config: Config, plan: Plan): NewPreparation {
+  const { resolved, lost, open, planned } = findUnplanned(analysis, plan);
+  const key = (e: { file?: string; function: string }): string => (e.file ? `${e.file}#${e.function}` : e.function);
+  return {
+    ...prepare(analysis, config, open, planned),
+    planned,
+    moved: lost.flatMap((l) => (l.movedTo ? [{ from: key(l.entry.entry), to: l.movedTo.id }] : [])),
+    ambiguous: resolved.lost.filter((l) => l.matches).map((l) => key(l.entry)),
+  };
+}
+
+/**
+ * What the LLM is told about functions it is not asked about: names and calls, no source.
+ * Goes from the new functions in both directions, up to the nearest span.
+ */
+function decidedAround(analysis: Analysis, ids: string[], candidates: ReadonlySet<string>, planned: ReadonlySet<string>): object[] {
+  const byId = new Map(analysis.functions.map((f) => [f.id, f]));
+  const hasSpan = (f: FunctionInfo): boolean => planned.has(f.id) || f.instrumentation?.by === "manual";
+  const found = new Map<string, FunctionInfo>();
+  for (const next of [(f: FunctionInfo) => f.calledBy.map((c) => c.from), (f: FunctionInfo) => f.calls.map((c) => c.to)]) {
+    const seen = new Set(ids);
+    // Grows while it is walked, so the nearest come first.
+    const queue = [...ids];
+    for (const id of queue) {
+      const f = byId.get(id);
+      if (!f) continue;
+      if (!candidates.has(id)) {
+        found.set(id, f);
+        if (hasSpan(f)) continue;
+      }
+      for (const n of next(f)) if (seen.size < seen.add(n).size) queue.push(n);
+    }
+  }
+  const shown = new Map([...found].slice(0, MAX_DECIDED));
+  return [...shown.values()].map((f) => {
+    const calls = f.calls.map((c) => c.to).filter((c) => shown.has(c) || candidates.has(c));
+    return { id: f.id, hasSpan: hasSpan(f), ...(calls.length && { calls }) };
+  });
+}
+
+function prepare(analysis: Analysis, config: Config, candidates: FunctionInfo[], planned?: ReadonlySet<string>): Preparation {
   if (config.llm.provider === "static") {
     return { candidates, batches: [], cached: 0, characters: 0, inputHash: sha("static", ...candidates.map((f) => f.id + f.hash)) };
   }
@@ -42,9 +98,10 @@ export function preparePlan(analysis: Analysis, config: Config, previous?: Plan)
     }
   }
   const { files: _, ...project } = analysis.project;
+  const all = new Set(candidates.map((f) => f.id));
   const batches = groups.map((functions) => ({
     ids: functions.map((f) => f.id),
-    message: userMessage({ project, functions, language: config.llm.language, ...(config.llm.guidance && { guidance: config.llm.guidance }) }),
+    message: userMessage({ project, functions, ...(planned && { decided: decidedAround(analysis, functions.map((f) => f.id), all, planned) }), language: config.llm.language, ...(config.llm.guidance && { guidance: config.llm.guidance }) }),
   }));
   return {
     candidates,
@@ -67,6 +124,40 @@ export interface PlanOptions {
 }
 
 export async function createPlan(analysis: Analysis, config: Config, prep: Preparation, opts: PlanOptions = {}): Promise<Plan> {
+  const { decisions, generator } = await decideAll(analysis, config, prep, opts);
+  return assemble(analysis, generator, prep, decisions, opts.previous);
+}
+
+export interface Extension {
+  /** Entries added to the plan. */
+  spans: PlanMove[];
+  excluded: PlanMove[];
+  /** The new plan file. */
+  text: string;
+}
+
+/** Adds the functions of {@link prepareNew} to the text of a plan. Entries, comments and edits that are there stay as they are. */
+export async function extendPlan(analysis: Analysis, config: Config, prep: NewPreparation, text: string, opts: Omit<PlanOptions, "previous"> = {}): Promise<Extension> {
+  if (!prep.candidates.length) return { spans: [], excluded: [], text };
+  const plan = parsePlan(text, "The plan");
+  const { decisions } = await decideAll(analysis, config, prep, opts);
+  // Every name in the plan is taken, also of entries that lost their function: `accept` may bring them back.
+  const taken = new Map(plan.spans.map((s, i) => [`entry ${i}`, s.name ?? s.function]));
+  const names = spanNames(prep.candidates.filter((f) => decisions.get(f.id)?.instrument), taken);
+  const added = prep.candidates.map((f): PlanMove => {
+    const d = decisions.get(f.id)!;
+    return { to: d.instrument ? "spans" : "excluded", function: f.name, file: f.file, category: d.category, name: names.get(f.id) ?? f.name, reason: d.reason, baseline: baselineOf(f) };
+  });
+  const next = movePlanEntries(text, added);
+  return {
+    spans: added.filter((a) => a.to === "spans"),
+    excluded: added.filter((a) => a.to === "excluded"),
+    // A plan that was edited by hand still counts as edited.
+    text: isEdited(plan) ? next : signPlan(next, "The plan"),
+  };
+}
+
+async function decideAll(analysis: Analysis, config: Config, prep: Preparation, opts: PlanOptions): Promise<{ decisions: Map<string, Decision>; generator: Plan["generator"] }> {
   const decisions = new Map<string, Decision>();
   let generator: Plan["generator"] = {
     provider: config.llm.provider,
@@ -80,7 +171,7 @@ export async function createPlan(analysis: Analysis, config: Config, prep: Prepa
     if (missing.length) throw new RadiosondeError(`The answers leave out ${missing.length} function(s):\n  ${missing.slice(0, 20).join("\n  ")}`);
     generator = { provider: "answers", input: prep.inputHash, output: "" };
   } else if (config.llm.provider === "static" && !opts.ask) {
-    for (const d of staticDecisions(analysis, prep.candidates)) decisions.set(d.id, d);
+    for (const d of staticDecisions(analysis, prep.candidates, prep.planned)) decisions.set(d.id, d);
   } else {
     const ask = opts.ask ?? createProvider(config.llm);
     let done = 0;
@@ -93,7 +184,7 @@ export async function createPlan(analysis: Analysis, config: Config, prep: Prepa
     };
     await Promise.all(Array.from({ length: CONCURRENCY }, worker));
   }
-  return assemble(analysis, generator, prep, decisions, opts.previous);
+  return { decisions, generator };
 }
 
 const cacheFile = (config: Config, message: string): string =>
